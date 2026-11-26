@@ -1,0 +1,41 @@
+name: Setup Luckfox toolchain
+description: Fetches and caches the Luckfox Pico uClibc cross-compiler
+
+outputs:
+  toolchain:
+    description: Path to toolchain bin directory
+    value: ${{ runner.temp }}/luckfox-sdk/tools/linux/toolchain/arm-rockchip830-linux-uclibcgnueabihf/bin
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve Luckfox SDK revision
+      id: rev
+      shell: bash
+      run: |
+        set -euo pipefail
+        sha="$(git ls-remote https://github.com/LuckfoxTECH/luckfox-pico.git HEAD | awk '{print $1}')"
+        echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+    - name: Cache Luckfox toolchain
+      id: cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/luckfox-sdk
+        key: luckfox-sdk-${{ steps.rev.outputs.sha }}
+
+    - name: Fetch Luckfox toolchain
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        rm -rf "$RUNNER_TEMP/luckfox-sdk"
+        git clone --depth=1 --filter=blob:none --sparse \
+          https://github.com/LuckfoxTECH/luckfox-pico.git "$RUNNER_TEMP/luckfox-sdk"
+        git -C "$RUNNER_TEMP/luckfox-sdk" sparse-checkout set \
+          tools/linux/toolchain/arm-rockchip830-linux-uclibcgnueabihf
+
+    - name: Verify toolchain binary
+      shell: bash
+      run: |
+        test -x "$RUNNER_TEMP/luckfox-sdk/tools/linux/toolchain/arm-rockchip830-linux-uclibcgnueabihf/bin/arm-rockchip830-linux-uclibcgnueabihf-gcc"
