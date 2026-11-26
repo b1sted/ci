@@ -1,0 +1,16 @@
+class App < Formula
+  desc "Short one-line description of the project"
+  homepage "https://github.com/owner/app"
+  url "https://github.com/owner/app/archive/refs/tags/v@VERSION@.tar.gz"
+  sha256 "@SHA256@"
+  license "GPL-3.0"
+
+  def install
+    system "make", "VERSION=#{version}"
+    bin.install "build/bin/app"
+  end
+
+  test do
+    assert_match "app v#{version}", shell_output("#{bin}/app -V")
+  end
+end
