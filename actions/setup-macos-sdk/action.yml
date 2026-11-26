@@ -1,0 +1,27 @@
+name: Setup macOS 10.11 SDK
+description: Downloads and caches MacOSX10.11.sdk for legacy Intel builds
+
+outputs:
+  sdk_root:
+    description: Path to extracted MacOSX10.11.sdk
+    value: ${{ runner.temp }}/SDKs/MacOSX10.11.sdk
+
+runs:
+  using: composite
+  steps:
+    - name: Cache macOS 10.11 SDK
+      id: cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/SDKs/MacOSX10.11.sdk
+        key: macos-sdk-10.11-v11.3
+
+    - name: Download macOS 10.11 SDK
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p "$RUNNER_TEMP/SDKs"
+        curl -fsSL --retry 5 --retry-delay 2 \
+          https://github.com/phracker/MacOSX-SDKs/releases/download/11.3/MacOSX10.11.sdk.tar.xz \
+          | tar -xJ -C "$RUNNER_TEMP/SDKs"

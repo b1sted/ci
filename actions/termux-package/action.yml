@@ -1,0 +1,64 @@
+name: Build and package in Termux
+description: Builds a C binary and packages a Termux .deb inside termux/termux-docker
+
+inputs:
+  image:
+    required: true
+    type: string
+  platform:
+    required: true
+    type: string
+  ref_name:
+    required: true
+    type: string
+  pkg_name:
+    required: true
+    type: string
+  bin_path:
+    required: true
+    type: string
+  version_flag:
+    required: false
+    default: "-V"
+    type: string
+  homepage:
+    required: true
+    type: string
+  description:
+    required: true
+    type: string
+  maintainer:
+    required: true
+    type: string
+
+runs:
+  using: composite
+  steps:
+    - name: Setup QEMU
+      if: inputs.platform == 'linux/arm/v7'
+      uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      with:
+        platforms: arm
+
+    - name: Build, smoke test, and package in Termux
+      shell: bash
+      env:
+        PKG_NAME: ${{ inputs.pkg_name }}
+        BIN_PATH: ${{ inputs.bin_path }}
+        VERSION_FLAG: ${{ inputs.version_flag }}
+        HOMEPAGE: ${{ inputs.homepage }}
+        DESCRIPTION: ${{ inputs.description }}
+        MAINTAINER: ${{ inputs.maintainer }}
+      run: |
+        set -euo pipefail
+        find . -path ./.git -prune -o -exec chmod a+rwX {} +
+        docker run --rm \
+          --platform "${{ inputs.platform }}" \
+          --security-opt seccomp:unconfined \
+          -e PKG_NAME -e BIN_PATH -e VERSION_FLAG -e HOMEPAGE \
+          -e DESCRIPTION -e MAINTAINER \
+          -v "$PWD:/workspace" \
+          -v "${{ github.action_path }}/termux-build.sh:/tmp/termux-build.sh:ro" \
+          -w /workspace \
+          "${{ inputs.image }}" \
+          /entrypoint.sh bash /tmp/termux-build.sh "${{ inputs.ref_name }}"
