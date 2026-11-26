@@ -468,12 +468,12 @@ jobs:
           for deb in release_dist/${PKG_NAME}_*.deb; do
             echo "Checking $deb"
             test "$(dpkg-deb -f "$deb" Package)" = "$PKG_NAME"
-            dpkg-deb -c "$deb" | grep -qE "^-rwxr-xr-x .* \./usr/bin/${PKG_NAME}$"
+            dpkg-deb -c "$deb" | grep -E "^-rwxr-xr-x .* \./usr/bin/${PKG_NAME}$" >/dev/null
           done
 
           for pkg in release_dist/${PKG_NAME}-*.pkg.tar.zst; do
             echo "Checking $pkg"
-            tar --zstd -tf "$pkg" | grep -qE "^(\./)?usr/bin/${PKG_NAME}$"
+            tar --zstd -tf "$pkg" | grep -E "^(\./)?usr/bin/${PKG_NAME}$" >/dev/null
           done
 
           docker run --rm \
@@ -587,7 +587,6 @@ jobs:
           HOMEBREW_TEMPLATE: ${{ inputs.homebrew_template }}
           VERSION: ${{ needs.release.outputs.version }}
           SOURCE_SHA256: ${{ needs.release.outputs.source_sha256 }}
-          HAS_GPG: ${{ secrets.GPG_PRIVATE_KEY != '' }}
         run: |
           set -euo pipefail
           mkdir -p tap/Formula
