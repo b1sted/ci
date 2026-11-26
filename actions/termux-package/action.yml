@@ -52,13 +52,23 @@ runs:
       run: |
         set -euo pipefail
         find . -path ./.git -prune -o -exec chmod a+rwX {} +
+
+        {
+          printf 'PKG_NAME=%q\n' "$PKG_NAME"
+          printf 'BIN_PATH=%q\n' "$BIN_PATH"
+          printf 'VERSION_FLAG=%q\n' "$VERSION_FLAG"
+          printf 'HOMEPAGE=%q\n' "$HOMEPAGE"
+          printf 'DESCRIPTION=%q\n' "$DESCRIPTION"
+          printf 'MAINTAINER=%q\n' "$MAINTAINER"
+        } > "$RUNNER_TEMP/termux.env"
+
         docker run --rm \
+          --entrypoint /entrypoint.sh \
           --platform "${{ inputs.platform }}" \
           --security-opt seccomp:unconfined \
-          -e PKG_NAME -e BIN_PATH -e VERSION_FLAG -e HOMEPAGE \
-          -e DESCRIPTION -e MAINTAINER \
           -v "$PWD:/workspace" \
+          -v "$RUNNER_TEMP/termux.env:/tmp/termux.env:ro" \
           -v "${{ github.action_path }}/termux-build.sh:/tmp/termux-build.sh:ro" \
           -w /workspace \
           "${{ inputs.image }}" \
-          /entrypoint.sh bash /tmp/termux-build.sh "${{ inputs.ref_name }}"
+          bash /tmp/termux-build.sh "${{ inputs.ref_name }}"

@@ -6,6 +6,12 @@
 
 set -eu
 
+if [ -f /tmp/termux.env ]; then
+    set -a
+    . /tmp/termux.env
+    set +a
+fi
+
 version=${1:-}
 version=${version#v}
 if [ -z "$version" ]; then
