@@ -1,0 +1,644 @@
+name: Reusable C Release
+
+on:
+  workflow_call:
+    inputs:
+      pkg_name:
+        required: true
+        type: string
+      bin_path:
+        required: true
+        type: string
+      version_flag:
+        required: false
+        default: "-V"
+        type: string
+      homepage:
+        required: true
+        type: string
+      description:
+        required: true
+        type: string
+      license:
+        required: true
+        type: string
+      maintainer:
+        required: true
+        type: string
+      homebrew_tap:
+        required: false
+        default: ""
+        type: string
+      homebrew_template:
+        required: false
+        default: "packaging/homebrew.rb.in"
+        type: string
+      nfpm_config:
+        required: false
+        default: "nfpm.yaml"
+        type: string
+      nfpm_binary:
+        required: false
+        default: "dynamic"
+        type: string
+      gpg_fingerprint:
+        required: false
+        default: ""
+        type: string
+      packages_dispatch_repo:
+        required: false
+        default: ""
+        type: string
+      packages_dispatch_event:
+        required: false
+        default: "new-release"
+        type: string
+      enable_cross_tests:
+        required: false
+        default: false
+        type: boolean
+      cross_test_args:
+        required: false
+        default: "selftest"
+        type: string
+      clang_format_bin:
+        required: false
+        default: "clang-format-18"
+        type: string
+      lint_packages:
+        required: false
+        default: "clang-format-18 clang-tidy cppcheck"
+        type: string
+    secrets:
+      GPG_PRIVATE_KEY:
+        required: false
+      GPG_PASSPHRASE:
+        required: false
+      HOMEBREW_TAP_TOKEN:
+        required: false
+      PACKAGES_DISPATCH_TOKEN:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Tests, leaks & lint
+    uses: b1sted/ci/.github/workflows/c-ci.yml@v1
+    with:
+      enable_cross_tests: ${{ inputs.enable_cross_tests }}
+      bin_path: ${{ inputs.bin_path }}
+      cross_test_args: ${{ inputs.cross_test_args }}
+      clang_format_bin: ${{ inputs.clang_format_bin }}
+      lint_packages: ${{ inputs.lint_packages }}
+
+  build-linux:
+    name: Build (linux-${{ matrix.name }})
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: amd64
+            cross: ""
+            qemu: ""
+            pkg: gcc libc6-dev
+          - name: arm64
+            cross: aarch64-linux-gnu
+            qemu: qemu-aarch64
+            pkg: gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user
+          - name: armv7
+            cross: arm-linux-gnueabihf
+            qemu: qemu-arm
+            pkg: gcc-arm-linux-gnueabihf libc6-dev-armhf-cross qemu-user
+          - name: riscv64
+            cross: riscv64-linux-gnu
+            qemu: qemu-riscv64
+            pkg: gcc-riscv64-linux-gnu libc6-dev-riscv64-cross qemu-user
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build static and dynamic binaries (glibc 2.35 container)
+        env:
+          PKG_NAME: ${{ inputs.pkg_name }}
+          BIN_PATH: ${{ inputs.bin_path }}
+          VERSION_FLAG: ${{ inputs.version_flag }}
+          VERSION: ${{ github.ref_name }}
+          CROSS: ${{ matrix.cross }}
+          QEMU: ${{ matrix.qemu }}
+          APT_PKGS: ${{ matrix.pkg }}
+        run: |
+          set -euo pipefail
+          HOST_UID="$(id -u)"
+          HOST_GID="$(id -g)"
+          docker run --rm \
+            -e PKG_NAME -e BIN_PATH -e VERSION_FLAG -e VERSION \
+            -e CROSS -e QEMU -e APT_PKGS \
+            -e HOST_UID="$HOST_UID" -e HOST_GID="$HOST_GID" \
+            -v "$PWD:/workspace" \
+            -w /workspace \
+            ubuntu:22.04 \
+            bash -euo pipefail -c '
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update
+              apt-get install -y --no-install-recommends make $APT_PKGS
+
+              VER="${VERSION#v}"
+              CC_ARG=""
+              if [ -n "$CROSS" ]; then
+                CC_ARG="CC=${CROSS}-gcc"
+              fi
+
+              make $CC_ARG STATIC=1 VERSION="$VER"
+              if [ -n "$QEMU" ]; then
+                QEMU_LD_PREFIX="/usr/${CROSS}" $QEMU "./${BIN_PATH}" "$VERSION_FLAG"
+              else
+                "./${BIN_PATH}" "$VERSION_FLAG"
+              fi
+
+              mkdir -p artifact
+              cp "$BIN_PATH" "artifact/${PKG_NAME}-static"
+
+              make clean
+              make $CC_ARG VERSION="$VER"
+              if [ -n "$QEMU" ]; then
+                QEMU_LD_PREFIX="/usr/${CROSS}" $QEMU "./${BIN_PATH}" "$VERSION_FLAG"
+              else
+                "./${BIN_PATH}" "$VERSION_FLAG"
+              fi
+
+              cp "$BIN_PATH" "artifact/${PKG_NAME}-dynamic"
+              chown -R "${HOST_UID}:${HOST_GID}" artifact
+            '
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.pkg_name }}-linux-${{ matrix.name }}
+          path: artifact/
+          if-no-files-found: error
+
+  build-linux-luckfox:
+    name: Build (linux-luckfox)
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Luckfox toolchain
+        id: luckfox
+        uses: b1sted/ci/actions/setup-luckfox-sdk@v1
+
+      - name: Build release binary
+        run: |
+          make CC="${{ steps.luckfox.outputs.toolchain }}/arm-rockchip830-linux-uclibcgnueabihf-gcc" \
+            VERSION="${GITHUB_REF_NAME#v}"
+          file "${{ inputs.bin_path }}"
+
+      - name: Stage artifact
+        run: |
+          mkdir -p artifact
+          cp "${{ inputs.bin_path }}" "artifact/${{ inputs.pkg_name }}"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.pkg_name }}-linux-luckfox
+          path: artifact/
+          if-no-files-found: error
+
+  build-android-termux:
+    name: Build (android-termux-${{ matrix.name }})
+    needs: test
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: aarch64
+            os: ubuntu-24.04-arm
+            image: termux/termux-docker:aarch64
+            platform: linux/arm64
+          - name: arm7a
+            os: ubuntu-24.04
+            image: termux/termux-docker:arm
+            platform: linux/arm/v7
+          - name: x86_64
+            os: ubuntu-24.04
+            image: termux/termux-docker:x86_64
+            platform: linux/amd64
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build and package in Termux
+        uses: b1sted/ci/actions/termux-package@v1
+        with:
+          image: ${{ matrix.image }}
+          platform: ${{ matrix.platform }}
+          ref_name: ${{ github.ref_name }}
+          pkg_name: ${{ inputs.pkg_name }}
+          bin_path: ${{ inputs.bin_path }}
+          version_flag: ${{ inputs.version_flag }}
+          homepage: ${{ inputs.homepage }}
+          description: ${{ inputs.description }}
+          maintainer: ${{ inputs.maintainer }}
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.pkg_name }}-android-termux-${{ matrix.name }}
+          path: artifact/
+          if-no-files-found: error
+
+  build-macos-intel:
+    name: Build (macos-intel)
+    needs: test
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup macOS 10.11 SDK
+        id: sdk
+        uses: b1sted/ci/actions/setup-macos-sdk@v1
+
+      - name: Build legacy binary
+        run: |
+          SDKROOT="${{ steps.sdk.outputs.sdk_root }}"
+          make \
+            CFLAGS="-target x86_64-apple-macos10.7 -isysroot $SDKROOT" \
+            LDFLAGS="-target x86_64-apple-macos10.7 -isysroot $SDKROOT -Wl,-ld_classic -Wl,-no_new_main" \
+            VERSION="${GITHUB_REF_NAME#v}"
+          "./${{ inputs.bin_path }}" "${{ inputs.version_flag }}"
+          mkdir -p artifact
+          cp "${{ inputs.bin_path }}" "artifact/${{ inputs.pkg_name }}-legacy"
+
+      - name: Build modern binary
+        run: |
+          SDKROOT="${{ steps.sdk.outputs.sdk_root }}"
+          make clean
+          make \
+            CFLAGS="-target x86_64-apple-macos10.9 -isysroot $SDKROOT" \
+            LDFLAGS="-target x86_64-apple-macos10.9 -isysroot $SDKROOT" \
+            VERSION="${GITHUB_REF_NAME#v}"
+          "./${{ inputs.bin_path }}" "${{ inputs.version_flag }}"
+          cp "${{ inputs.bin_path }}" "artifact/${{ inputs.pkg_name }}"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.pkg_name }}-macos-intel
+          path: artifact/
+          if-no-files-found: error
+
+  build-macos-arm64:
+    name: Build (macos-arm64)
+    needs: test
+    runs-on: macos-15
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build release binary
+        run: |
+          make \
+            CFLAGS="-target arm64-apple-macos11" \
+            LDFLAGS="-target arm64-apple-macos11" \
+            VERSION="${GITHUB_REF_NAME#v}"
+          "./${{ inputs.bin_path }}" "${{ inputs.version_flag }}"
+
+      - name: Stage artifact
+        run: |
+          mkdir -p artifact
+          cp "${{ inputs.bin_path }}" "artifact/${{ inputs.pkg_name }}"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.pkg_name }}-macos-arm64
+          path: artifact/
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    needs:
+      - test
+      - build-linux
+      - build-linux-luckfox
+      - build-android-termux
+      - build-macos-intel
+      - build-macos-arm64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      HAS_GPG: ${{ secrets.GPG_PRIVATE_KEY != '' }}
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      source_sha256: ${{ steps.source.outputs.sha256 }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: artifacts
+
+      - name: Set release version
+        id: meta
+        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Compute source archive checksum
+        id: source
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 5 --retry-delay 2 \
+            -o /tmp/source.tar.gz \
+            "https://github.com/${GITHUB_REPOSITORY}/archive/refs/tags/${GITHUB_REF_NAME}.tar.gz"
+          echo "sha256=$(sha256sum /tmp/source.tar.gz | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+
+      - name: Build release archives
+        env:
+          PKG_NAME: ${{ inputs.pkg_name }}
+        run: |
+          set -euo pipefail
+          mkdir -p release_dist staging
+
+          pack() {
+            local src="$1"
+            local name="$2"
+            local dir="staging/$name"
+            mkdir -p "$dir"
+            cp "$src" "$dir/$PKG_NAME"
+            chmod 0755 "$dir/$PKG_NAME"
+            tar -C "$dir" -czf "release_dist/${PKG_NAME}-${name}.tar.gz" "$PKG_NAME"
+          }
+
+          pack "artifacts/${PKG_NAME}-linux-amd64/${PKG_NAME}-static" linux-amd64
+          pack "artifacts/${PKG_NAME}-linux-arm64/${PKG_NAME}-static" linux-arm64
+          pack "artifacts/${PKG_NAME}-linux-armv7/${PKG_NAME}-static" linux-armv7
+          pack "artifacts/${PKG_NAME}-linux-riscv64/${PKG_NAME}-static" linux-riscv64
+          pack "artifacts/${PKG_NAME}-linux-luckfox/${PKG_NAME}" linux-luckfox
+          pack "artifacts/${PKG_NAME}-macos-arm64/${PKG_NAME}" macos-arm64
+          pack "artifacts/${PKG_NAME}-macos-intel/${PKG_NAME}-legacy" macos-intel-legacy
+          pack "artifacts/${PKG_NAME}-macos-intel/${PKG_NAME}" macos-intel-modern
+          pack "artifacts/${PKG_NAME}-android-termux-aarch64/${PKG_NAME}" android-termux-aarch64
+          pack "artifacts/${PKG_NAME}-android-termux-arm7a/${PKG_NAME}" android-termux-arm7a
+          pack "artifacts/${PKG_NAME}-android-termux-x86_64/${PKG_NAME}" android-termux-x86_64
+
+      - name: Install nfpm
+        uses: b1sted/ci/actions/install-nfpm@v1
+
+      - name: Build Linux packages
+        env:
+          PKG_NAME: ${{ inputs.pkg_name }}
+          NFPM_CONFIG: ${{ inputs.nfpm_config }}
+          NFPM_BINARY: ${{ inputs.nfpm_binary }}
+          MAINTAINER: ${{ inputs.maintainer }}
+          DESCRIPTION: ${{ inputs.description }}
+          HOMEPAGE: ${{ inputs.homepage }}
+          LICENSE: ${{ inputs.license }}
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+
+          if [ -n "$NFPM_CONFIG" ] && [ -f "$NFPM_CONFIG" ]; then
+            CFG_PATH="$NFPM_CONFIG"
+          else
+            CFG_PATH="${RUNNER_TEMP}/nfpm.yaml"
+            printf '%s\n' \
+              "name: \"${PKG_NAME}\"" \
+              'arch: "${NFPM_ARCH}"' \
+              'platform: "linux"' \
+              'version: "${VERSION}"' \
+              'version_schema: "semver"' \
+              'section: "utils"' \
+              'priority: "optional"' \
+              "maintainer: \"${MAINTAINER}\"" \
+              'description: |-' \
+              "  ${DESCRIPTION}" \
+              "homepage: \"${HOMEPAGE}\"" \
+              "license: \"${LICENSE}\"" \
+              'contents:' \
+              "  - src: \"./nfpm_staging/${PKG_NAME}\"" \
+              "    dst: \"/usr/bin/${PKG_NAME}\"" \
+              '    file_info:' \
+              '      mode: 0755' > "$CFG_PATH"
+          fi
+
+          mkdir -p nfpm_staging
+          for pair in linux-amd64:amd64 linux-arm64:arm64 linux-armv7:arm7 linux-riscv64:riscv64; do
+            name="${pair%%:*}"
+            arch="${pair##*:}"
+            cp "artifacts/${PKG_NAME}-${name}/${PKG_NAME}-${NFPM_BINARY}" "nfpm_staging/${PKG_NAME}"
+            chmod 0755 "nfpm_staging/${PKG_NAME}"
+            for packager in deb rpm archlinux; do
+              NFPM_ARCH="$arch" VERSION="$VERSION" \
+                nfpm package -f "$CFG_PATH" -p "$packager" -t release_dist/
+            done
+          done
+
+      - name: Verify Linux packages
+        env:
+          PKG_NAME: ${{ inputs.pkg_name }}
+          VERSION_FLAG: ${{ inputs.version_flag }}
+        run: |
+          set -euo pipefail
+          for deb in release_dist/${PKG_NAME}_*.deb; do
+            echo "Checking $deb"
+            test "$(dpkg-deb -f "$deb" Package)" = "$PKG_NAME"
+            dpkg-deb -c "$deb" | grep -qE "^-rwxr-xr-x .* \./usr/bin/${PKG_NAME}$"
+          done
+
+          for pkg in release_dist/${PKG_NAME}-*.pkg.tar.zst; do
+            echo "Checking $pkg"
+            tar --zstd -tf "$pkg" | grep -qE "^(\./)?usr/bin/${PKG_NAME}$"
+          done
+
+          docker run --rm \
+            -e PKG_NAME -e VERSION_FLAG \
+            -v "$PWD/release_dist:/dist:ro" \
+            ubuntu:22.04 \
+            sh -eu -c '
+              dpkg -i /dist/"${PKG_NAME}"_*_amd64.deb
+              "${PKG_NAME}" "${VERSION_FLAG}"
+            '
+
+      - name: Add Termux packages
+        env:
+          PKG_NAME: ${{ inputs.pkg_name }}
+        run: |
+          set -euo pipefail
+          for f in artifacts/${PKG_NAME}-android-termux-*/*.deb; do
+            dest="release_dist/$(basename "$f")"
+            if [ -e "$dest" ]; then
+              echo "error: filename collision on $dest" >&2
+              exit 1
+            fi
+            cp "$f" "$dest"
+          done
+
+      - name: Generate checksums
+        run: |
+          set -euo pipefail
+          rm -f release_dist/SHA256SUMS.txt release_dist/SHA256SUMS.txt.asc
+          (cd release_dist && LC_ALL=C sha256sum * > /tmp/SHA256SUMS.txt)
+          mv /tmp/SHA256SUMS.txt release_dist/SHA256SUMS.txt
+
+      - name: Import GPG key
+        id: import_gpg
+        if: ${{ env.HAS_GPG == 'true' }}
+        uses: crazy-max/ghaction-import-gpg@2dc316deee8e90f13e1a351ab510b4d5bc0c82cd # v7.0.0
+        with:
+          gpg_private_key: ${{ secrets.GPG_PRIVATE_KEY }}
+          passphrase: ${{ secrets.GPG_PASSPHRASE }}
+          fingerprint: ${{ inputs.gpg_fingerprint }}
+
+      - name: Sign checksums
+        if: ${{ env.HAS_GPG == 'true' }}
+        env:
+          GPG_FINGERPRINT: ${{ inputs.gpg_fingerprint }}
+          IMPORTED_FPR: ${{ steps.import_gpg.outputs.fingerprint }}
+        run: |
+          set -euo pipefail
+          if [ -n "$GPG_FINGERPRINT" ]; then
+            gpg --batch --yes --armor --detach-sign \
+              --local-user "${GPG_FINGERPRINT}!" \
+              --output release_dist/SHA256SUMS.txt.asc release_dist/SHA256SUMS.txt
+          else
+            gpg --batch --yes --armor --detach-sign \
+              --local-user "${IMPORTED_FPR}" \
+              --output release_dist/SHA256SUMS.txt.asc release_dist/SHA256SUMS.txt
+          fi
+
+      - name: Attest build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: 'release_dist/*'
+
+      - name: Publish release
+        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        with:
+          files: release_dist/*
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+
+  update-homebrew:
+    name: Update Homebrew tap
+    needs: release
+    if: ${{ !contains(github.ref_name, '-') && inputs.homebrew_tap != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: homebrew
+    permissions:
+      contents: read
+    env:
+      HAS_GPG: ${{ secrets.GPG_PRIVATE_KEY != '' }}
+
+    steps:
+      - name: Checkout project template
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: src
+          persist-credentials: false
+
+      - name: Checkout Homebrew tap
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.homebrew_tap }}
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: tap
+
+      - name: Import GPG key
+        if: ${{ env.HAS_GPG == 'true' }}
+        uses: crazy-max/ghaction-import-gpg@2dc316deee8e90f13e1a351ab510b4d5bc0c82cd # v7.0.0
+        with:
+          gpg_private_key: ${{ secrets.GPG_PRIVATE_KEY }}
+          passphrase: ${{ secrets.GPG_PASSPHRASE }}
+          fingerprint: ${{ inputs.gpg_fingerprint }}
+          git_user_signingkey: true
+          git_commit_gpgsign: true
+          git_config_global: true
+
+      - name: Update formula
+        env:
+          PKG_NAME: ${{ inputs.pkg_name }}
+          HOMEBREW_TEMPLATE: ${{ inputs.homebrew_template }}
+          VERSION: ${{ needs.release.outputs.version }}
+          SOURCE_SHA256: ${{ needs.release.outputs.source_sha256 }}
+          HAS_GPG: ${{ secrets.GPG_PRIVATE_KEY != '' }}
+        run: |
+          set -euo pipefail
+          mkdir -p tap/Formula
+          sed -e "s/@VERSION@/${VERSION}/g" -e "s/@SHA256@/${SOURCE_SHA256}/g" \
+            "src/${HOMEBREW_TEMPLATE}" > "tap/Formula/${PKG_NAME}.rb"
+
+          cd tap
+          git add "Formula/${PKG_NAME}.rb"
+          if git diff --cached --quiet; then
+            echo "Homebrew formula is already up to date"
+            exit 0
+          fi
+
+          if [ "$HAS_GPG" = "true" ]; then
+            git commit -S -m "${PKG_NAME} ${VERSION}"
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "${PKG_NAME} ${VERSION}"
+          fi
+
+          for attempt in 1 2 3; do
+            git pull --rebase origin main
+            if git push origin HEAD:main; then
+              exit 0
+            fi
+            sleep 2
+          done
+          exit 1
+
+  signal-packages:
+    name: Notify packages repository
+    needs: release
+    if: ${{ !contains(github.ref_name, '-') && inputs.packages_dispatch_repo != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: packages
+    permissions:
+      contents: read
+
+    steps:
+      - name: Dispatch a packages rebuild
+        env:
+          DISPATCH_TOKEN: ${{ secrets.PACKAGES_DISPATCH_TOKEN }}
+          DISPATCH_REPO: ${{ inputs.packages_dispatch_repo }}
+          DISPATCH_EVENT: ${{ inputs.packages_dispatch_event }}
+        run: |
+          set -euo pipefail
+          printf 'header = "Authorization: Bearer %s"\n' "$DISPATCH_TOKEN" \
+            | curl -fsSL --retry 5 --retry-delay 2 -X POST \
+                -K - \
+                -H "Accept: application/vnd.github+json" \
+                "https://api.github.com/repos/${DISPATCH_REPO}/dispatches" \
+                -d "{\"event_type\":\"${DISPATCH_EVENT}\"}"
