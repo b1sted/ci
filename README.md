@@ -104,7 +104,7 @@ jobs:
 | `enable_lint` | No | `true` | Enables the `lint` job. |
 | `enable_gcc` | No | `true` | Adds GCC to the native Linux matrix. |
 | `enable_clang` | No | `true` | Adds Clang to the native Linux matrix and enables macOS targets. |
-| `linux_apt_packages` | No | `""` | Extra `apt` packages installed in every Linux job. |
+| `linux_apt_packages` | No | `""` | Extra `apt` packages installed in every Linux job; a missing `make` or selected compiler is installed automatically. |
 | `enable_linux_amd64` | No | `true` | Enables the Linux amd64 native target. |
 | `linux_amd64_runner` | No | `"ubuntu-24.04"` | Runner label for Linux amd64. |
 | `enable_linux_arm64` | No | `false` | Enables the Linux arm64 native target. |
@@ -168,7 +168,7 @@ jobs:
 | `linux_riscv64_runner` | No | `"ubuntu-24.04-riscv"` | Runner label for Linux riscv64. |
 | `enable_macos_arm64` | No | `true` | Enables macOS Apple Silicon. |
 | `macos_arm64_runner` | No | `"macos-15"` | Runner label for macOS arm64. |
-| `linux_apt_packages` | No | `""` | Extra `apt` packages installed before the Linux command. |
+| `linux_apt_packages` | No | `""` | Extra `apt` packages installed before the Linux command; `make` is installed automatically when missing. |
 | `linux_cmd` | No | `"./tools/verify/linux.sh full"` | Command run on every selected Linux target. |
 | `macos_cmd` | No | `"./tools/verify/macos.sh full"` | Command run on macOS. |
 | `results_path` | No | `"results"` | Report directory to summarize and upload. |

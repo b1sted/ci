@@ -157,15 +157,25 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install Linux packages
-        if: ${{ matrix.family == 'linux' && inputs.linux_apt_packages != '' }}
+        if: ${{ matrix.family == 'linux' }}
         env:
           APT_PACKAGES: ${{ inputs.linux_apt_packages }}
         run: |
           set -euo pipefail
-          # shellcheck disable=SC2086  # space-separated package list
-          sudo apt-get update
-          # shellcheck disable=SC2086
-          sudo apt-get install -y --no-install-recommends $APT_PACKAGES
+          # Self-hosted runners may not ship make, so install it when missing.
+          need=()
+          command -v make >/dev/null 2>&1 || need+=(make)
+
+          # shellcheck disable=SC2206  # space-separated package list
+          need+=($APT_PACKAGES)
+
+          if ((${#need[@]})); then
+            echo "Installing: ${need[*]}"
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends "${need[@]}"
+          else
+            echo "All required packages are already installed"
+          fi
 
       - name: Run Linux verification
         if: ${{ matrix.family == 'linux' }}
