@@ -1,0 +1,96 @@
+name: Setup Linux C toolchain
+description: Ensures make, the selected compiler, libc headers, and extra apt packages are present
+
+inputs:
+  cc:
+    description: Compiler command to ensure (gcc, clang, or another command)
+    required: false
+    default: ""
+  commands:
+    description: Space-separated extra commands to ensure; a missing command is installed as an apt package with the same name
+    required: false
+    default: "make"
+  packages:
+    description: Space-separated extra apt packages to install
+    required: false
+    default: ""
+  verify_headers:
+    description: Check that the compiler can preprocess stdio.h and install libc6-dev when it cannot
+    required: false
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    - name: Install missing packages
+      shell: bash
+      env:
+        CC_INPUT: ${{ inputs.cc }}
+        COMMANDS: ${{ inputs.commands }}
+        APT_PACKAGES: ${{ inputs.packages }}
+        VERIFY_HEADERS: ${{ inputs.verify_headers }}
+      run: |
+        set -euo pipefail
+
+        need=()
+
+        add_command() {
+          local cmd="$1"
+          [ -n "$cmd" ] || return 0
+          command -v "$cmd" >/dev/null 2>&1 && return 0
+          case "$cmd" in
+            gcc)
+              need+=(gcc libc6-dev)
+              ;;
+            clang)
+              need+=(clang)
+              ;;
+            *)
+              need+=("$cmd")
+              ;;
+          esac
+        }
+
+        # shellcheck disable=SC2206  # space-separated command list
+        for cmd in $COMMANDS; do
+          add_command "$cmd"
+        done
+        add_command "$CC_INPUT"
+
+        # shellcheck disable=SC2206  # space-separated package list
+        need+=($APT_PACKAGES)
+
+        install_packages() {
+          ((${#need[@]})) || return 0
+          if ! command -v apt-get >/dev/null 2>&1; then
+            echo "::error::apt-get is required to install: ${need[*]}"
+            return 1
+          fi
+          echo "Installing: ${need[*]}"
+          if [ "$(id -u)" -eq 0 ]; then
+            apt-get update
+            apt-get install -y --no-install-recommends "${need[@]}"
+          elif command -v sudo >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends "${need[@]}"
+          else
+            echo "::error::sudo is required to install: ${need[*]}"
+            return 1
+          fi
+          need=()
+        }
+
+        install_packages
+
+        if [ -n "$CC_INPUT" ] && [ "$VERIFY_HEADERS" = "true" ] \
+          && command -v "$CC_INPUT" >/dev/null 2>&1; then
+          if ! printf '#include <stdio.h>\n' | "$CC_INPUT" -E -x c - >/dev/null 2>&1; then
+            echo "$CC_INPUT cannot preprocess <stdio.h>; installing libc6-dev"
+            need+=(libc6-dev)
+            install_packages
+            if ! printf '#include <stdio.h>\n' | "$CC_INPUT" -E -x c - >/dev/null 2>&1; then
+              echo "::error::$CC_INPUT still cannot preprocess <stdio.h>"
+              exit 1
+            fi
+          fi
+        fi

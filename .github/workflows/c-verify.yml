@@ -158,23 +158,25 @@ jobs:
 
       - name: Install Linux packages
         if: ${{ matrix.family == 'linux' }}
-        env:
-          APT_PACKAGES: ${{ inputs.linux_apt_packages }}
+        uses: b1sted/ci/actions/setup-linux-toolchain@v1
+        with:
+          commands: make python3
+          packages: ${{ inputs.linux_apt_packages }}
+
+      - name: Check macOS toolchain
+        if: ${{ matrix.family == 'macos' }}
         run: |
           set -euo pipefail
-          # Self-hosted runners may not ship make, so install it when missing.
-          need=()
-          command -v make >/dev/null 2>&1 || need+=(make)
-
-          # shellcheck disable=SC2206  # space-separated package list
-          need+=($APT_PACKAGES)
-
-          if ((${#need[@]})); then
-            echo "Installing: ${need[*]}"
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends "${need[@]}"
-          else
-            echo "All required packages are already installed"
+          missing=()
+          command -v make >/dev/null 2>&1 || missing+=(make)
+          command -v clang >/dev/null 2>&1 || missing+=(clang)
+          if ((${#missing[@]})); then
+            echo "::error::Missing macOS build tools: ${missing[*]}. Install the Xcode Command Line Tools on this runner (xcode-select --install)."
+            exit 1
+          fi
+          if ! xcode-select -p >/dev/null 2>&1; then
+            echo "::error::Xcode Command Line Tools are not selected. Run xcode-select --install or xcode-select -s <path>."
+            exit 1
           fi
 
       - name: Run Linux verification

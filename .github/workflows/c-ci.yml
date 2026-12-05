@@ -320,41 +320,25 @@ jobs:
 
       - name: Install Linux packages
         if: ${{ matrix.family == 'linux' }}
-        env:
-          CC: ${{ matrix.cc }}
-          APT_PACKAGES: ${{ inputs.linux_apt_packages }}
+        uses: b1sted/ci/actions/setup-linux-toolchain@v1
+        with:
+          cc: ${{ matrix.cc }}
+          packages: ${{ inputs.linux_apt_packages }}
+
+      - name: Check macOS toolchain
+        if: ${{ matrix.family == 'macos' }}
         run: |
           set -euo pipefail
-          # Runners are not guaranteed to ship the whole toolchain (the
-          # self-hosted riscv64 image, for example, has no clang), so install
-          # whatever is missing instead of relying on the runner image.
-          need=()
-
-          command -v make >/dev/null 2>&1 || need+=(make)
-
-          case "$CC" in
-            clang)
-              command -v clang >/dev/null 2>&1 || need+=(clang)
-              ;;
-            gcc)
-              command -v gcc >/dev/null 2>&1 || need+=(gcc libc6-dev)
-              ;;
-            "")
-              ;;
-            *)
-              command -v "$CC" >/dev/null 2>&1 || need+=("$CC")
-              ;;
-          esac
-
-          # shellcheck disable=SC2206  # space-separated package list
-          need+=($APT_PACKAGES)
-
-          if ((${#need[@]})); then
-            echo "Installing: ${need[*]}"
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends "${need[@]}"
-          else
-            echo "All required packages are already installed"
+          missing=()
+          command -v make >/dev/null 2>&1 || missing+=(make)
+          command -v clang >/dev/null 2>&1 || missing+=(clang)
+          if ((${#missing[@]})); then
+            echo "::error::Missing macOS build tools: ${missing[*]}. Install the Xcode Command Line Tools on this runner (xcode-select --install)."
+            exit 1
+          fi
+          if ! xcode-select -p >/dev/null 2>&1; then
+            echo "::error::Xcode Command Line Tools are not selected. Run xcode-select --install or xcode-select -s <path>."
+            exit 1
           fi
 
       - name: Build
@@ -444,7 +428,7 @@ jobs:
           sudo apt-get update
           # shellcheck disable=SC2086
           sudo apt-get install -y --no-install-recommends \
-            $CROSS_PACKAGES qemu-user $APT_PACKAGES
+            $CROSS_PACKAGES qemu-user make $APT_PACKAGES
 
       - name: Build
         env:
@@ -489,15 +473,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install Linux packages
-        if: ${{ inputs.linux_apt_packages != '' }}
-        env:
-          APT_PACKAGES: ${{ inputs.linux_apt_packages }}
-        run: |
-          set -euo pipefail
-          # shellcheck disable=SC2086  # space-separated package list
-          sudo apt-get update
-          # shellcheck disable=SC2086
-          sudo apt-get install -y --no-install-recommends $APT_PACKAGES
+        uses: b1sted/ci/actions/setup-linux-toolchain@v1
+        with:
+          cc: ${{ inputs.enable_gcc && 'gcc' || 'clang' }}
+          packages: ${{ inputs.linux_apt_packages }}
 
       - name: Run sanitizers
         env:
@@ -519,6 +498,21 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check macOS toolchain
+        run: |
+          set -euo pipefail
+          missing=()
+          command -v make >/dev/null 2>&1 || missing+=(make)
+          command -v clang >/dev/null 2>&1 || missing+=(clang)
+          if ((${#missing[@]})); then
+            echo "::error::Missing macOS build tools: ${missing[*]}. Install the Xcode Command Line Tools on this runner (xcode-select --install)."
+            exit 1
+          fi
+          if ! xcode-select -p >/dev/null 2>&1; then
+            echo "::error::Xcode Command Line Tools are not selected. Run xcode-select --install or xcode-select -s <path>."
+            exit 1
+          fi
 
       - name: Run sanitizers
         env:
@@ -542,18 +536,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install linters
-        env:
-          LINT_PACKAGES: ${{ inputs.lint_packages }}
-          APT_PACKAGES: ${{ inputs.linux_apt_packages }}
-        run: |
-          set -euo pipefail
-          packages="$LINT_PACKAGES $APT_PACKAGES"
-          if [ -n "${packages// /}" ]; then
-            # shellcheck disable=SC2086  # space-separated package list
-            sudo apt-get update
-            # shellcheck disable=SC2086
-            sudo apt-get install -y --no-install-recommends $packages
-          fi
+        uses: b1sted/ci/actions/setup-linux-toolchain@v1
+        with:
+          commands: make
+          packages: ${{ inputs.lint_packages }} ${{ inputs.linux_apt_packages }}
 
       - name: Run linters
         env:

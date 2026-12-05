@@ -104,7 +104,7 @@ jobs:
 | `enable_lint` | No | `true` | Enables the `lint` job. |
 | `enable_gcc` | No | `true` | Adds GCC to the native Linux matrix. |
 | `enable_clang` | No | `true` | Adds Clang to the native Linux matrix and enables macOS targets. |
-| `linux_apt_packages` | No | `""` | Extra `apt` packages installed in every Linux job; a missing `make` or selected compiler is installed automatically. |
+| `linux_apt_packages` | No | `""` | Extra `apt` packages installed in every Linux job; missing `make`, the selected compiler, and libc headers are installed automatically. |
 | `enable_linux_amd64` | No | `true` | Enables the Linux amd64 native target. |
 | `linux_amd64_runner` | No | `"ubuntu-24.04"` | Runner label for Linux amd64. |
 | `enable_linux_arm64` | No | `false` | Enables the Linux arm64 native target. |
@@ -124,6 +124,8 @@ jobs:
 | `cross_build_cmd` | No | `""` | Custom cross-build command. Empty falls back to `make CC=<cross>-gcc`. |
 
 `CC` handling: a command that starts with `make` and does not already contain `CC=` receives `CC=<selected compiler>` on the command line. This preserves the old behaviour for Makefiles that assign `CC` unconditionally. Every command also runs with `CC` in the environment, so custom commands can read it. A custom command that already contains `CC=` is used verbatim.
+
+On Linux, the workflows use `actions/setup-linux-toolchain` to ensure `make`, the selected compiler, libc headers, and `linux_apt_packages` are present. This requires an apt-based runner (Debian/Ubuntu). macOS runners must provide the Xcode Command Line Tools; the workflows check for them and fail with an actionable message instead of a missing-compiler error.
 
 ---
 
@@ -307,6 +309,7 @@ Reusable composite actions live under `actions/` and can also be referenced inde
 | Action | Description |
 | --- | --- |
 | `actions/install-nfpm` | Downloads `nfpm` (`2.49.0` by default) and verifies both `checksums.txt` and the archive SHA-256 digest. |
+| `actions/setup-linux-toolchain` | Ensures `make`, the selected compiler, libc headers, and extra `apt` packages are present; only installs what is missing. |
 | `actions/setup-luckfox-sdk` | Sparsely fetches and caches the Luckfox Pico uClibc ARM cross-compiler toolchain. |
 | `actions/setup-macos-sdk` | Downloads and caches `MacOSX10.11.sdk` for legacy macOS Intel builds (`x86_64-apple-macos10.7`). |
 | `actions/termux-package` | Builds, smoke-tests, packages, and installs-verifies a Termux `.deb` inside `termux/termux-docker`. |

@@ -498,6 +498,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Install Linux packages
+        uses: b1sted/ci/actions/setup-linux-toolchain@v1
+        with:
+          commands: make file git
+
       - name: Setup Luckfox toolchain
         id: luckfox
         uses: b1sted/ci/actions/setup-luckfox-sdk@v1
@@ -578,6 +583,21 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Check macOS toolchain
+        run: |
+          set -euo pipefail
+          missing=()
+          command -v make >/dev/null 2>&1 || missing+=(make)
+          command -v clang >/dev/null 2>&1 || missing+=(clang)
+          if ((${#missing[@]})); then
+            echo "::error::Missing macOS build tools: ${missing[*]}. Install the Xcode Command Line Tools on this runner (xcode-select --install)."
+            exit 1
+          fi
+          if ! xcode-select -p >/dev/null 2>&1; then
+            echo "::error::Xcode Command Line Tools are not selected. Run xcode-select --install or xcode-select -s <path>."
+            exit 1
+          fi
+
       - name: Setup macOS 10.11 SDK
         id: sdk
         uses: b1sted/ci/actions/setup-macos-sdk@v1
@@ -623,6 +643,21 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check macOS toolchain
+        run: |
+          set -euo pipefail
+          missing=()
+          command -v make >/dev/null 2>&1 || missing+=(make)
+          command -v clang >/dev/null 2>&1 || missing+=(clang)
+          if ((${#missing[@]})); then
+            echo "::error::Missing macOS build tools: ${missing[*]}. Install the Xcode Command Line Tools on this runner (xcode-select --install)."
+            exit 1
+          fi
+          if ! xcode-select -p >/dev/null 2>&1; then
+            echo "::error::Xcode Command Line Tools are not selected. Run xcode-select --install or xcode-select -s <path>."
+            exit 1
+          fi
 
       - name: Build release binary
         run: |
