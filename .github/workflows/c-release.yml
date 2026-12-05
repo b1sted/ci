@@ -69,6 +69,206 @@ on:
         required: false
         default: "clang-format-18 clang-tidy cppcheck"
         type: string
+
+      # Skip the reusable CI workflow. The release still needs at least one
+      # build target, so tests can be skipped for an emergency rebuild.
+      skip_tests:
+        required: false
+        default: false
+        type: boolean
+
+      # CI command overrides (forwarded to c-ci.yml).
+      build_cmd:
+        required: false
+        default: "make"
+        type: string
+      test_cmd:
+        required: false
+        default: "make test"
+        type: string
+      leaks_cmd:
+        required: false
+        default: "make leaks"
+        type: string
+      lint_cmd:
+        required: false
+        default: "make lint"
+        type: string
+      enable_dev:
+        required: false
+        default: false
+        type: boolean
+      dev_cmd:
+        required: false
+        default: "make dev"
+        type: string
+      enable_leaks:
+        required: false
+        default: true
+        type: boolean
+      enable_macos_leaks:
+        required: false
+        default: false
+        type: boolean
+      enable_lint:
+        required: false
+        default: true
+        type: boolean
+      enable_gcc:
+        required: false
+        default: true
+        type: boolean
+      enable_clang:
+        required: false
+        default: true
+        type: boolean
+      linux_apt_packages:
+        required: false
+        default: ""
+        type: string
+      linux_verify_cmd:
+        required: false
+        default: ""
+        type: string
+      macos_verify_cmd:
+        required: false
+        default: ""
+        type: string
+      verify_artifacts_path:
+        required: false
+        default: ""
+        type: string
+      cross_aarch64:
+        required: false
+        default: true
+        type: boolean
+      cross_armv7:
+        required: false
+        default: true
+        type: boolean
+      cross_riscv64:
+        required: false
+        default: true
+        type: boolean
+      cross_build_cmd:
+        required: false
+        default: ""
+        type: string
+
+      # Native CI matrix. These are deliberately separate from the release
+      # target flags below: release builds arm64/riscv64 by default, while the
+      # test matrix keeps the historical Linux amd64 + macOS arm64 defaults.
+      ci_enable_linux_amd64:
+        required: false
+        default: true
+        type: boolean
+      ci_linux_amd64_runner:
+        required: false
+        default: "ubuntu-24.04"
+        type: string
+      ci_enable_linux_arm64:
+        required: false
+        default: false
+        type: boolean
+      ci_linux_arm64_runner:
+        required: false
+        default: "ubuntu-24.04-arm"
+        type: string
+      ci_enable_linux_riscv64:
+        required: false
+        default: false
+        type: boolean
+      ci_linux_riscv64_runner:
+        required: false
+        default: "ubuntu-24.04-riscv"
+        type: string
+      ci_enable_macos_arm64:
+        required: false
+        default: true
+        type: boolean
+      ci_macos_arm64_runner:
+        required: false
+        default: "macos-15"
+        type: string
+      ci_enable_macos_intel:
+        required: false
+        default: false
+        type: boolean
+      ci_macos_intel_runner:
+        required: false
+        default: "macos-15-intel"
+        type: string
+
+      # Release targets.
+      enable_linux_amd64:
+        required: false
+        default: true
+        type: boolean
+      enable_linux_arm64:
+        required: false
+        default: true
+        type: boolean
+      enable_linux_armv7:
+        required: false
+        default: true
+        type: boolean
+      enable_linux_riscv64:
+        required: false
+        default: true
+        type: boolean
+      enable_linux_static:
+        required: false
+        default: true
+        type: boolean
+      enable_linux_dynamic:
+        required: false
+        default: true
+        type: boolean
+      linux_container_image:
+        required: false
+        default: "ubuntu:22.04"
+        type: string
+      enable_luckfox:
+        required: false
+        default: true
+        type: boolean
+      enable_termux:
+        required: false
+        default: true
+        type: boolean
+      termux_arm64_runner:
+        required: false
+        default: "ubuntu-24.04-arm"
+        type: string
+      enable_macos_intel:
+        required: false
+        default: true
+        type: boolean
+      enable_macos_intel_legacy:
+        required: false
+        default: true
+        type: boolean
+      macos_intel_runner:
+        required: false
+        default: "macos-15-intel"
+        type: string
+      enable_macos_arm64:
+        required: false
+        default: true
+        type: boolean
+      macos_arm64_runner:
+        required: false
+        default: "macos-15"
+        type: string
+      enable_linux_packages:
+        required: false
+        default: true
+        type: boolean
+      enable_attestations:
+        required: false
+        default: true
+        type: boolean
+
     secrets:
       GPG_PRIVATE_KEY:
         required: false
@@ -83,47 +283,143 @@ permissions:
   contents: read
 
 jobs:
+  prepare:
+    name: Prepare release matrix
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      linux_matrix: ${{ steps.matrix.outputs.linux_matrix }}
+      has_linux: ${{ steps.matrix.outputs.has_linux }}
+
+    steps:
+      - name: Build Linux target matrix
+        id: matrix
+        env:
+          ENABLE_LINUX_AMD64: ${{ inputs.enable_linux_amd64 }}
+          ENABLE_LINUX_ARM64: ${{ inputs.enable_linux_arm64 }}
+          ENABLE_LINUX_ARMV7: ${{ inputs.enable_linux_armv7 }}
+          ENABLE_LINUX_RISCV64: ${{ inputs.enable_linux_riscv64 }}
+          ENABLE_LINUX_STATIC: ${{ inputs.enable_linux_static }}
+          ENABLE_LINUX_DYNAMIC: ${{ inputs.enable_linux_dynamic }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          import os
+
+
+          def enabled(name: str) -> bool:
+              return os.environ.get(name) == "true"
+
+
+          entries = []
+          if enabled("ENABLE_LINUX_STATIC") or enabled("ENABLE_LINUX_DYNAMIC"):
+              for name, toggle, cross, qemu, pkg in (
+                  (
+                      "amd64",
+                      "ENABLE_LINUX_AMD64",
+                      "",
+                      "",
+                      "gcc libc6-dev",
+                  ),
+                  (
+                      "arm64",
+                      "ENABLE_LINUX_ARM64",
+                      "aarch64-linux-gnu",
+                      "qemu-aarch64",
+                      "gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user",
+                  ),
+                  (
+                      "armv7",
+                      "ENABLE_LINUX_ARMV7",
+                      "arm-linux-gnueabihf",
+                      "qemu-arm",
+                      "gcc-arm-linux-gnueabihf libc6-dev-armhf-cross qemu-user",
+                  ),
+                  (
+                      "riscv64",
+                      "ENABLE_LINUX_RISCV64",
+                      "riscv64-linux-gnu",
+                      "qemu-riscv64",
+                      "gcc-riscv64-linux-gnu libc6-dev-riscv64-cross qemu-user",
+                  ),
+              ):
+                  if enabled(toggle):
+                      entries.append(
+                          {
+                              "name": name,
+                              "cross": cross,
+                              "qemu": qemu,
+                              "pkg": pkg,
+                          }
+                      )
+
+          print(
+              "linux_matrix="
+              + json.dumps({"include": entries}, separators=(",", ":"))
+          )
+          print("has_linux=" + ("true" if entries else "false"))
+          PY
+
   test:
     name: Tests, leaks & lint
-    uses: b1sted/ci/.github/workflows/c-ci.yml@v1
+    if: ${{ !inputs.skip_tests }}
+    # Same repository and commit as this workflow, so c-ci.yml and its inputs
+    # can never drift from the ref the caller pinned.
+    uses: ./.github/workflows/c-ci.yml
     with:
       enable_cross_tests: ${{ inputs.enable_cross_tests }}
       bin_path: ${{ inputs.bin_path }}
       cross_test_args: ${{ inputs.cross_test_args }}
       clang_format_bin: ${{ inputs.clang_format_bin }}
       lint_packages: ${{ inputs.lint_packages }}
+      build_cmd: ${{ inputs.build_cmd }}
+      test_cmd: ${{ inputs.test_cmd }}
+      leaks_cmd: ${{ inputs.leaks_cmd }}
+      lint_cmd: ${{ inputs.lint_cmd }}
+      enable_dev: ${{ inputs.enable_dev }}
+      dev_cmd: ${{ inputs.dev_cmd }}
+      enable_leaks: ${{ inputs.enable_leaks }}
+      enable_macos_leaks: ${{ inputs.enable_macos_leaks }}
+      enable_lint: ${{ inputs.enable_lint }}
+      enable_gcc: ${{ inputs.enable_gcc }}
+      enable_clang: ${{ inputs.enable_clang }}
+      linux_apt_packages: ${{ inputs.linux_apt_packages }}
+      linux_verify_cmd: ${{ inputs.linux_verify_cmd }}
+      macos_verify_cmd: ${{ inputs.macos_verify_cmd }}
+      verify_artifacts_path: ${{ inputs.verify_artifacts_path }}
+      cross_aarch64: ${{ inputs.cross_aarch64 }}
+      cross_armv7: ${{ inputs.cross_armv7 }}
+      cross_riscv64: ${{ inputs.cross_riscv64 }}
+      cross_build_cmd: ${{ inputs.cross_build_cmd }}
+      enable_linux_amd64: ${{ inputs.ci_enable_linux_amd64 }}
+      linux_amd64_runner: ${{ inputs.ci_linux_amd64_runner }}
+      enable_linux_arm64: ${{ inputs.ci_enable_linux_arm64 }}
+      linux_arm64_runner: ${{ inputs.ci_linux_arm64_runner }}
+      enable_linux_riscv64: ${{ inputs.ci_enable_linux_riscv64 }}
+      linux_riscv64_runner: ${{ inputs.ci_linux_riscv64_runner }}
+      enable_macos_arm64: ${{ inputs.ci_enable_macos_arm64 }}
+      macos_arm64_runner: ${{ inputs.ci_macos_arm64_runner }}
+      enable_macos_intel: ${{ inputs.ci_enable_macos_intel }}
+      macos_intel_runner: ${{ inputs.ci_macos_intel_runner }}
 
   build-linux:
     name: Build (linux-${{ matrix.name }})
-    needs: test
+    needs:
+      - prepare
+      - test
+    if: ${{ !cancelled() && (needs.test.result == 'success' || needs.test.result == 'skipped') && needs.prepare.outputs.has_linux == 'true' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 30
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - name: amd64
-            cross: ""
-            qemu: ""
-            pkg: gcc libc6-dev
-          - name: arm64
-            cross: aarch64-linux-gnu
-            qemu: qemu-aarch64
-            pkg: gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user
-          - name: armv7
-            cross: arm-linux-gnueabihf
-            qemu: qemu-arm
-            pkg: gcc-arm-linux-gnueabihf libc6-dev-armhf-cross qemu-user
-          - name: riscv64
-            cross: riscv64-linux-gnu
-            qemu: qemu-riscv64
-            pkg: gcc-riscv64-linux-gnu libc6-dev-riscv64-cross qemu-user
+      matrix: ${{ fromJSON(needs.prepare.outputs.linux_matrix) }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Build static and dynamic binaries (glibc 2.35 container)
+      - name: Build static and dynamic binaries
         env:
           PKG_NAME: ${{ inputs.pkg_name }}
           BIN_PATH: ${{ inputs.bin_path }}
@@ -132,6 +428,9 @@ jobs:
           CROSS: ${{ matrix.cross }}
           QEMU: ${{ matrix.qemu }}
           APT_PKGS: ${{ matrix.pkg }}
+          BUILD_STATIC: ${{ inputs.enable_linux_static }}
+          BUILD_DYNAMIC: ${{ inputs.enable_linux_dynamic }}
+          CONTAINER_IMAGE: ${{ inputs.linux_container_image }}
         run: |
           set -euo pipefail
           HOST_UID="$(id -u)"
@@ -139,10 +438,11 @@ jobs:
           docker run --rm \
             -e PKG_NAME -e BIN_PATH -e VERSION_FLAG -e VERSION \
             -e CROSS -e QEMU -e APT_PKGS \
+            -e BUILD_STATIC -e BUILD_DYNAMIC \
             -e HOST_UID="$HOST_UID" -e HOST_GID="$HOST_GID" \
             -v "$PWD:/workspace" \
             -w /workspace \
-            ubuntu:22.04 \
+            "$CONTAINER_IMAGE" \
             bash -euo pipefail -c '
               export DEBIAN_FRONTEND=noninteractive
               apt-get update
@@ -154,25 +454,29 @@ jobs:
                 CC_ARG="CC=${CROSS}-gcc"
               fi
 
-              make $CC_ARG STATIC=1 VERSION="$VER"
-              if [ -n "$QEMU" ]; then
-                QEMU_LD_PREFIX="/usr/${CROSS}" $QEMU "./${BIN_PATH}" "$VERSION_FLAG"
-              else
-                "./${BIN_PATH}" "$VERSION_FLAG"
-              fi
-
               mkdir -p artifact
-              cp "$BIN_PATH" "artifact/${PKG_NAME}-static"
 
-              make clean
-              make $CC_ARG VERSION="$VER"
-              if [ -n "$QEMU" ]; then
-                QEMU_LD_PREFIX="/usr/${CROSS}" $QEMU "./${BIN_PATH}" "$VERSION_FLAG"
-              else
-                "./${BIN_PATH}" "$VERSION_FLAG"
+              if [ "$BUILD_STATIC" = "true" ]; then
+                make $CC_ARG STATIC=1 VERSION="$VER"
+                if [ -n "$QEMU" ]; then
+                  QEMU_LD_PREFIX="/usr/${CROSS}" $QEMU "./${BIN_PATH}" "$VERSION_FLAG"
+                else
+                  "./${BIN_PATH}" "$VERSION_FLAG"
+                fi
+                cp "$BIN_PATH" "artifact/${PKG_NAME}-static"
               fi
 
-              cp "$BIN_PATH" "artifact/${PKG_NAME}-dynamic"
+              if [ "$BUILD_DYNAMIC" = "true" ]; then
+                make clean
+                make $CC_ARG VERSION="$VER"
+                if [ -n "$QEMU" ]; then
+                  QEMU_LD_PREFIX="/usr/${CROSS}" $QEMU "./${BIN_PATH}" "$VERSION_FLAG"
+                else
+                  "./${BIN_PATH}" "$VERSION_FLAG"
+                fi
+                cp "$BIN_PATH" "artifact/${PKG_NAME}-dynamic"
+              fi
+
               chown -R "${HOST_UID}:${HOST_GID}" artifact
             '
 
@@ -186,6 +490,7 @@ jobs:
   build-linux-luckfox:
     name: Build (linux-luckfox)
     needs: test
+    if: ${{ !cancelled() && (needs.test.result == 'success' || needs.test.result == 'skipped') && inputs.enable_luckfox }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
 
@@ -218,6 +523,7 @@ jobs:
   build-android-termux:
     name: Build (android-termux-${{ matrix.name }})
     needs: test
+    if: ${{ !cancelled() && (needs.test.result == 'success' || needs.test.result == 'skipped') && inputs.enable_termux }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     strategy:
@@ -225,7 +531,7 @@ jobs:
       matrix:
         include:
           - name: aarch64
-            os: ubuntu-24.04-arm
+            os: ${{ inputs.termux_arm64_runner }}
             image: termux/termux-docker:aarch64
             platform: linux/arm64
           - name: arm7a
@@ -264,7 +570,8 @@ jobs:
   build-macos-intel:
     name: Build (macos-intel)
     needs: test
-    runs-on: macos-15-intel
+    if: ${{ !cancelled() && (needs.test.result == 'success' || needs.test.result == 'skipped') && inputs.enable_macos_intel }}
+    runs-on: ${{ inputs.macos_intel_runner }}
     timeout-minutes: 20
 
     steps:
@@ -276,6 +583,7 @@ jobs:
         uses: b1sted/ci/actions/setup-macos-sdk@v1
 
       - name: Build legacy binary
+        if: ${{ inputs.enable_macos_intel_legacy }}
         run: |
           SDKROOT="${{ steps.sdk.outputs.sdk_root }}"
           make \
@@ -295,6 +603,7 @@ jobs:
             LDFLAGS="-target x86_64-apple-macos10.9 -isysroot $SDKROOT" \
             VERSION="${GITHUB_REF_NAME#v}"
           "./${{ inputs.bin_path }}" "${{ inputs.version_flag }}"
+          mkdir -p artifact
           cp "${{ inputs.bin_path }}" "artifact/${{ inputs.pkg_name }}"
 
       - name: Upload artifact
@@ -307,7 +616,8 @@ jobs:
   build-macos-arm64:
     name: Build (macos-arm64)
     needs: test
-    runs-on: macos-15
+    if: ${{ !cancelled() && (needs.test.result == 'success' || needs.test.result == 'skipped') && inputs.enable_macos_arm64 }}
+    runs-on: ${{ inputs.macos_arm64_runner }}
     timeout-minutes: 15
 
     steps:
@@ -337,14 +647,16 @@ jobs:
   release:
     name: Publish release
     needs:
+      - prepare
       - test
       - build-linux
       - build-linux-luckfox
       - build-android-termux
       - build-macos-intel
       - build-macos-arm64
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && (needs.test.result == 'success' || needs.test.result == 'skipped') && (needs.build-linux.result == 'success' || needs.build-linux.result == 'skipped') && (needs.build-linux-luckfox.result == 'success' || needs.build-linux-luckfox.result == 'skipped') && (needs.build-android-termux.result == 'success' || needs.build-android-termux.result == 'skipped') && (needs.build-macos-intel.result == 'success' || needs.build-macos-intel.result == 'skipped') && (needs.build-macos-arm64.result == 'success' || needs.build-macos-arm64.result == 'skipped') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 25
     environment: release
     permissions:
       contents: write
@@ -365,6 +677,15 @@ jobs:
         with:
           path: artifacts
 
+      - name: Ensure at least one artifact was produced
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          if [ -z "$(find artifacts -mindepth 1 -maxdepth 1 -type d -print -quit)" ]; then
+            echo "::error::No build artifacts were produced; refusing to publish an empty release"
+            exit 1
+          fi
+
       - name: Set release version
         id: meta
         run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
@@ -381,36 +702,85 @@ jobs:
       - name: Build release archives
         env:
           PKG_NAME: ${{ inputs.pkg_name }}
+          ENABLE_LINUX_AMD64: ${{ inputs.enable_linux_amd64 }}
+          ENABLE_LINUX_ARM64: ${{ inputs.enable_linux_arm64 }}
+          ENABLE_LINUX_ARMV7: ${{ inputs.enable_linux_armv7 }}
+          ENABLE_LINUX_RISCV64: ${{ inputs.enable_linux_riscv64 }}
+          ENABLE_LUCKFOX: ${{ inputs.enable_luckfox }}
+          ENABLE_TERMUX: ${{ inputs.enable_termux }}
+          ENABLE_MACOS_INTEL: ${{ inputs.enable_macos_intel }}
+          ENABLE_MACOS_INTEL_LEGACY: ${{ inputs.enable_macos_intel_legacy }}
+          ENABLE_MACOS_ARM64: ${{ inputs.enable_macos_arm64 }}
         run: |
           set -euo pipefail
           mkdir -p release_dist staging
 
+          packed=0
           pack() {
             local src="$1"
             local name="$2"
             local dir="staging/$name"
+            if [ ! -f "$src" ]; then
+              echo "::notice::Skipping ${name} archive; ${src} is missing"
+              return 0
+            fi
+            rm -rf "$dir"
             mkdir -p "$dir"
             cp "$src" "$dir/$PKG_NAME"
             chmod 0755 "$dir/$PKG_NAME"
             tar -C "$dir" -czf "release_dist/${PKG_NAME}-${name}.tar.gz" "$PKG_NAME"
+            packed=$((packed + 1))
           }
 
-          pack "artifacts/${PKG_NAME}-linux-amd64/${PKG_NAME}-static" linux-amd64
-          pack "artifacts/${PKG_NAME}-linux-arm64/${PKG_NAME}-static" linux-arm64
-          pack "artifacts/${PKG_NAME}-linux-armv7/${PKG_NAME}-static" linux-armv7
-          pack "artifacts/${PKG_NAME}-linux-riscv64/${PKG_NAME}-static" linux-riscv64
-          pack "artifacts/${PKG_NAME}-linux-luckfox/${PKG_NAME}" linux-luckfox
-          pack "artifacts/${PKG_NAME}-macos-arm64/${PKG_NAME}" macos-arm64
-          pack "artifacts/${PKG_NAME}-macos-intel/${PKG_NAME}-legacy" macos-intel-legacy
-          pack "artifacts/${PKG_NAME}-macos-intel/${PKG_NAME}" macos-intel-modern
-          pack "artifacts/${PKG_NAME}-android-termux-aarch64/${PKG_NAME}" android-termux-aarch64
-          pack "artifacts/${PKG_NAME}-android-termux-arm7a/${PKG_NAME}" android-termux-arm7a
-          pack "artifacts/${PKG_NAME}-android-termux-x86_64/${PKG_NAME}" android-termux-x86_64
+          linux_arches=()
+          [ "$ENABLE_LINUX_AMD64" = "true" ] && linux_arches+=(amd64)
+          [ "$ENABLE_LINUX_ARM64" = "true" ] && linux_arches+=(arm64)
+          [ "$ENABLE_LINUX_ARMV7" = "true" ] && linux_arches+=(armv7)
+          [ "$ENABLE_LINUX_RISCV64" = "true" ] && linux_arches+=(riscv64)
+
+          for arch in "${linux_arches[@]}"; do
+            base="artifacts/${PKG_NAME}-linux-${arch}"
+            if [ -f "$base/${PKG_NAME}-static" ]; then
+              pack "$base/${PKG_NAME}-static" "linux-${arch}"
+            elif [ -f "$base/${PKG_NAME}-dynamic" ]; then
+              pack "$base/${PKG_NAME}-dynamic" "linux-${arch}"
+            else
+              echo "::notice::Skipping linux-${arch} archive; no binary was uploaded"
+            fi
+          done
+
+          if [ "$ENABLE_LUCKFOX" = "true" ]; then
+            pack "artifacts/${PKG_NAME}-linux-luckfox/${PKG_NAME}" linux-luckfox
+          fi
+
+          if [ "$ENABLE_MACOS_ARM64" = "true" ]; then
+            pack "artifacts/${PKG_NAME}-macos-arm64/${PKG_NAME}" macos-arm64
+          fi
+
+          if [ "$ENABLE_MACOS_INTEL" = "true" ]; then
+            if [ "$ENABLE_MACOS_INTEL_LEGACY" = "true" ]; then
+              pack "artifacts/${PKG_NAME}-macos-intel/${PKG_NAME}-legacy" macos-intel-legacy
+            fi
+            pack "artifacts/${PKG_NAME}-macos-intel/${PKG_NAME}" macos-intel-modern
+          fi
+
+          if [ "$ENABLE_TERMUX" = "true" ]; then
+            pack "artifacts/${PKG_NAME}-android-termux-aarch64/${PKG_NAME}" android-termux-aarch64
+            pack "artifacts/${PKG_NAME}-android-termux-arm7a/${PKG_NAME}" android-termux-arm7a
+            pack "artifacts/${PKG_NAME}-android-termux-x86_64/${PKG_NAME}" android-termux-x86_64
+          fi
+
+          if [ "$packed" -eq 0 ]; then
+            echo "::error::No release archives were created from the downloaded artifacts"
+            exit 1
+          fi
 
       - name: Install nfpm
+        if: ${{ inputs.enable_linux_packages }}
         uses: b1sted/ci/actions/install-nfpm@v1
 
       - name: Build Linux packages
+        if: ${{ inputs.enable_linux_packages }}
         env:
           PKG_NAME: ${{ inputs.pkg_name }}
           NFPM_CONFIG: ${{ inputs.nfpm_config }}
@@ -419,6 +789,10 @@ jobs:
           DESCRIPTION: ${{ inputs.description }}
           HOMEPAGE: ${{ inputs.homepage }}
           LICENSE: ${{ inputs.license }}
+          ENABLE_LINUX_AMD64: ${{ inputs.enable_linux_amd64 }}
+          ENABLE_LINUX_ARM64: ${{ inputs.enable_linux_arm64 }}
+          ENABLE_LINUX_ARMV7: ${{ inputs.enable_linux_armv7 }}
+          ENABLE_LINUX_RISCV64: ${{ inputs.enable_linux_riscv64 }}
         run: |
           set -euo pipefail
           VERSION="${GITHUB_REF_NAME#v}"
@@ -429,9 +803,9 @@ jobs:
             CFG_PATH="${RUNNER_TEMP}/nfpm.yaml"
             printf '%s\n' \
               "name: \"${PKG_NAME}\"" \
-              'arch: "${NFPM_ARCH}"' \
+              "arch: \"\${NFPM_ARCH}\"" \
               'platform: "linux"' \
-              'version: "${VERSION}"' \
+              "version: \"\${VERSION}\"" \
               'version_schema: "semver"' \
               'section: "utils"' \
               'priority: "optional"' \
@@ -447,34 +821,99 @@ jobs:
               '      mode: 0755' > "$CFG_PATH"
           fi
 
-          mkdir -p nfpm_staging
-          for pair in linux-amd64:amd64 linux-arm64:arm64 linux-armv7:arm7 linux-riscv64:riscv64; do
+          mkdir -p nfpm_staging release_dist
+          # Keep this mapping in sync with packages.basted.dev. nfpm turns the
+          # internal arch names into the deb/rpm/Arch suffixes the site expects:
+          # amd64/arm64/armhf/riscv64, x86_64/aarch64/armv7hl/riscv64, and
+          # x86_64/aarch64/armv7h/riscv64.
+          pairs=()
+          [ "$ENABLE_LINUX_AMD64" = "true" ] && pairs+=("linux-amd64:amd64")
+          [ "$ENABLE_LINUX_ARM64" = "true" ] && pairs+=("linux-arm64:arm64")
+          [ "$ENABLE_LINUX_ARMV7" = "true" ] && pairs+=("linux-armv7:arm7")
+          [ "$ENABLE_LINUX_RISCV64" = "true" ] && pairs+=("linux-riscv64:riscv64")
+
+          built=0
+          for pair in "${pairs[@]}"; do
             name="${pair%%:*}"
             arch="${pair##*:}"
-            cp "artifacts/${PKG_NAME}-${name}/${PKG_NAME}-${NFPM_BINARY}" "nfpm_staging/${PKG_NAME}"
+            static_src="artifacts/${PKG_NAME}-${name}/${PKG_NAME}-static"
+            dynamic_src="artifacts/${PKG_NAME}-${name}/${PKG_NAME}-dynamic"
+            src=""
+            if [ "$NFPM_BINARY" = "static" ]; then
+              if [ -f "$static_src" ]; then
+                src="$static_src"
+              elif [ -f "$dynamic_src" ]; then
+                src="$dynamic_src"
+              fi
+            else
+              if [ -f "$dynamic_src" ]; then
+                src="$dynamic_src"
+              elif [ -f "$static_src" ]; then
+                src="$static_src"
+              fi
+            fi
+            if [ -z "$src" ]; then
+              echo "::notice::Skipping ${arch} packages; no ${NFPM_BINARY} or fallback binary was uploaded"
+              continue
+            fi
+
+            cp "$src" "nfpm_staging/${PKG_NAME}"
             chmod 0755 "nfpm_staging/${PKG_NAME}"
             for packager in deb rpm archlinux; do
               NFPM_ARCH="$arch" VERSION="$VERSION" \
                 nfpm package -f "$CFG_PATH" -p "$packager" -t release_dist/
             done
+            built=$((built + 1))
           done
 
+          if [ "$built" -eq 0 ]; then
+            echo "::warning::No Linux package inputs were available"
+          fi
+
       - name: Verify Linux packages
+        if: ${{ inputs.enable_linux_packages }}
         env:
           PKG_NAME: ${{ inputs.pkg_name }}
           VERSION_FLAG: ${{ inputs.version_flag }}
+          ENABLE_LINUX_AMD64: ${{ inputs.enable_linux_amd64 }}
         run: |
           set -euo pipefail
-          for deb in release_dist/${PKG_NAME}_*.deb; do
-            echo "Checking $deb"
-            test "$(dpkg-deb -f "$deb" Package)" = "$PKG_NAME"
-            dpkg-deb -c "$deb" | grep -E "^-rwxr-xr-x .* \./usr/bin/${PKG_NAME}$" >/dev/null
-          done
+          shopt -s nullglob
 
-          for pkg in release_dist/${PKG_NAME}-*.pkg.tar.zst; do
-            echo "Checking $pkg"
-            tar --zstd -tf "$pkg" | grep -E "^(\./)?usr/bin/${PKG_NAME}$" >/dev/null
-          done
+          # shellcheck disable=SC2206  # intentional glob expansion
+          debs=(release_dist/${PKG_NAME}_*.deb)
+          if [ "${#debs[@]}" -gt 0 ]; then
+            for deb in "${debs[@]}"; do
+              echo "Checking $deb"
+              test "$(dpkg-deb -f "$deb" Package)" = "$PKG_NAME"
+              dpkg-deb -c "$deb" | grep -E "^-rwxr-xr-x .* \./usr/bin/${PKG_NAME}$" >/dev/null
+            done
+          else
+            echo "::notice::No .deb packages were built"
+          fi
+
+          # shellcheck disable=SC2206  # intentional glob expansion
+          arch_pkgs=(release_dist/${PKG_NAME}-*.pkg.tar.zst)
+          if [ "${#arch_pkgs[@]}" -gt 0 ]; then
+            for pkg in "${arch_pkgs[@]}"; do
+              echo "Checking $pkg"
+              tar --zstd -tf "$pkg" | grep -E "^(\./)?usr/bin/${PKG_NAME}$" >/dev/null
+            done
+          else
+            echo "::notice::No Arch packages were built"
+          fi
+
+          if [ "$ENABLE_LINUX_AMD64" != "true" ]; then
+            echo "::notice::Skipping the amd64 Docker smoke test; linux-amd64 is disabled"
+            exit 0
+          fi
+
+          # shellcheck disable=SC2206  # intentional glob expansion
+          amd64_debs=(release_dist/${PKG_NAME}_*_amd64.deb)
+          if [ "${#amd64_debs[@]}" -eq 0 ]; then
+            echo "::notice::Skipping the amd64 Docker smoke test; no amd64 package was built"
+            exit 0
+          fi
 
           docker run --rm \
             -e PKG_NAME -e VERSION_FLAG \
@@ -486,11 +925,19 @@ jobs:
             '
 
       - name: Add Termux packages
+        if: ${{ inputs.enable_termux }}
         env:
           PKG_NAME: ${{ inputs.pkg_name }}
         run: |
           set -euo pipefail
-          for f in artifacts/${PKG_NAME}-android-termux-*/*.deb; do
+          shopt -s nullglob
+          # shellcheck disable=SC2206  # intentional glob expansion
+          files=(artifacts/${PKG_NAME}-android-termux-*/*.deb)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "::notice::No Termux .deb files were uploaded"
+            exit 0
+          fi
+          for f in "${files[@]}"; do
             dest="release_dist/$(basename "$f")"
             if [ -e "$dest" ]; then
               echo "error: filename collision on $dest" >&2
@@ -503,6 +950,7 @@ jobs:
         run: |
           set -euo pipefail
           rm -f release_dist/SHA256SUMS.txt release_dist/SHA256SUMS.txt.asc
+          # shellcheck disable=SC2035  # release_dist contains only release files
           (cd release_dist && LC_ALL=C sha256sum * > /tmp/SHA256SUMS.txt)
           mv /tmp/SHA256SUMS.txt release_dist/SHA256SUMS.txt
 
@@ -533,6 +981,7 @@ jobs:
           fi
 
       - name: Attest build provenance
+        if: ${{ inputs.enable_attestations }}
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: 'release_dist/*'
@@ -547,7 +996,7 @@ jobs:
   update-homebrew:
     name: Update Homebrew tap
     needs: release
-    if: ${{ !contains(github.ref_name, '-') && inputs.homebrew_tap != '' }}
+    if: ${{ !cancelled() && needs.release.result == 'success' && !contains(github.ref_name, '-') && inputs.homebrew_tap != '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: homebrew
@@ -613,6 +1062,7 @@ jobs:
             if git push origin HEAD:main; then
               exit 0
             fi
+            echo "Push attempt ${attempt} failed; retrying" >&2
             sleep 2
           done
           exit 1
@@ -620,7 +1070,7 @@ jobs:
   signal-packages:
     name: Notify packages repository
     needs: release
-    if: ${{ !contains(github.ref_name, '-') && inputs.packages_dispatch_repo != '' }}
+    if: ${{ !cancelled() && needs.release.result == 'success' && !contains(github.ref_name, '-') && inputs.packages_dispatch_repo != '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     environment: packages
