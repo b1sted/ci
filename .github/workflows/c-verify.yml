@@ -1,0 +1,269 @@
+name: Reusable C Verify
+
+# Heavy, opt-in diagnostics and profiling. Unlike c-ci.yml this workflow is
+# meant to be started manually (or from a scheduled harness) and does not gate
+# a release. It runs one project-provided command per selected native target,
+# writes the interesting reports to the job summary, and always uploads the
+# report directory.
+
+on:
+  workflow_call:
+    inputs:
+      enable_linux_amd64:
+        required: false
+        default: true
+        type: boolean
+      linux_amd64_runner:
+        required: false
+        default: "ubuntu-24.04"
+        type: string
+      enable_linux_arm64:
+        required: false
+        default: false
+        type: boolean
+      linux_arm64_runner:
+        required: false
+        default: "ubuntu-24.04-arm"
+        type: string
+      enable_linux_riscv64:
+        required: false
+        default: false
+        type: boolean
+      linux_riscv64_runner:
+        required: false
+        default: "ubuntu-24.04-riscv"
+        type: string
+      enable_macos_arm64:
+        required: false
+        default: true
+        type: boolean
+      macos_arm64_runner:
+        required: false
+        default: "macos-15"
+        type: string
+      linux_apt_packages:
+        required: false
+        default: ""
+        type: string
+      linux_cmd:
+        required: false
+        default: "./tools/verify/linux.sh full"
+        type: string
+      macos_cmd:
+        required: false
+        default: "./tools/verify/macos.sh full"
+        type: string
+      results_path:
+        required: false
+        default: "results"
+        type: string
+      timeout_minutes:
+        required: false
+        default: 45
+        type: number
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: Prepare matrix
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+      has_targets: ${{ steps.matrix.outputs.has_targets }}
+
+    steps:
+      - name: Build verification matrix
+        id: matrix
+        env:
+          ENABLE_LINUX_AMD64: ${{ inputs.enable_linux_amd64 }}
+          LINUX_AMD64_RUNNER: ${{ inputs.linux_amd64_runner }}
+          ENABLE_LINUX_ARM64: ${{ inputs.enable_linux_arm64 }}
+          LINUX_ARM64_RUNNER: ${{ inputs.linux_arm64_runner }}
+          ENABLE_LINUX_RISCV64: ${{ inputs.enable_linux_riscv64 }}
+          LINUX_RISCV64_RUNNER: ${{ inputs.linux_riscv64_runner }}
+          ENABLE_MACOS_ARM64: ${{ inputs.enable_macos_arm64 }}
+          MACOS_ARM64_RUNNER: ${{ inputs.macos_arm64_runner }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          import os
+
+
+          def enabled(name: str) -> bool:
+              return os.environ.get(name) == "true"
+
+
+          targets = []
+          for name, toggle, runner_env, family, arch in (
+              (
+                  "linux-amd64",
+                  "ENABLE_LINUX_AMD64",
+                  "LINUX_AMD64_RUNNER",
+                  "linux",
+                  "amd64",
+              ),
+              (
+                  "linux-arm64",
+                  "ENABLE_LINUX_ARM64",
+                  "LINUX_ARM64_RUNNER",
+                  "linux",
+                  "arm64",
+              ),
+              (
+                  "linux-riscv64",
+                  "ENABLE_LINUX_RISCV64",
+                  "LINUX_RISCV64_RUNNER",
+                  "linux",
+                  "riscv64",
+              ),
+              (
+                  "macos-arm64",
+                  "ENABLE_MACOS_ARM64",
+                  "MACOS_ARM64_RUNNER",
+                  "macos",
+                  "arm64",
+              ),
+          ):
+              if enabled(toggle):
+                  targets.append(
+                      {
+                          "name": name,
+                          "os": os.environ[runner_env],
+                          "family": family,
+                          "arch": arch,
+                      }
+                  )
+
+          print("matrix=" + json.dumps({"include": targets}, separators=(",", ":")))
+          print("has_targets=" + ("true" if targets else "false"))
+          PY
+
+  verify:
+    name: Verify (${{ matrix.name }})
+    needs: prepare
+    if: ${{ needs.prepare.outputs.has_targets == 'true' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Linux packages
+        if: ${{ matrix.family == 'linux' && inputs.linux_apt_packages != '' }}
+        env:
+          APT_PACKAGES: ${{ inputs.linux_apt_packages }}
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC2086  # space-separated package list
+          sudo apt-get update
+          # shellcheck disable=SC2086
+          sudo apt-get install -y --no-install-recommends $APT_PACKAGES
+
+      - name: Run Linux verification
+        if: ${{ matrix.family == 'linux' }}
+        env:
+          VERIFY_CMD: ${{ inputs.linux_cmd }}
+          RESULTS_PATH: ${{ inputs.results_path }}
+        run: |
+          set -euo pipefail
+          eval "$VERIFY_CMD"
+
+      - name: Run macOS verification
+        if: ${{ matrix.family == 'macos' }}
+        env:
+          VERIFY_CMD: ${{ inputs.macos_cmd }}
+          RESULTS_PATH: ${{ inputs.results_path }}
+        run: |
+          set -euo pipefail
+          eval "$VERIFY_CMD"
+
+      - name: Write job summary
+        if: ${{ always() }}
+        continue-on-error: true
+        env:
+          RESULTS_PATH: ${{ inputs.results_path }}
+        run: |
+          set -euo pipefail
+          python3 - "$RESULTS_PATH" >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import csv
+          import sys
+          from pathlib import Path
+
+          root = Path(sys.argv[1])
+          if not root.is_dir():
+              print("## Verification")
+              print()
+              print(f"_No reports found under `{root}`._")
+              raise SystemExit(0)
+
+          print("## Verification reports")
+          print()
+
+          def find(name: str):
+              return sorted(
+                  path
+                  for path in root.rglob(name)
+                  if path.is_file() and path.stat().st_size > 0
+              )
+
+          for name in ("env.txt", "auto.txt", "summary.log"):
+              for path in find(name):
+                  print(f"### `{path.relative_to(root)}`")
+                  print()
+                  print("```text")
+                  lines = path.read_text(
+                      encoding="utf-8", errors="replace"
+                  ).splitlines()
+                  for line in lines[:400]:
+                      print(line)
+                  if len(lines) > 400:
+                      print("... output truncated; see the artifact ...")
+                  print("```")
+                  print()
+
+          for name in ("perf-probes.csv", "perf-stability.csv"):
+              for path in find(name):
+                  print(f"### `{path.relative_to(root)}`")
+                  print()
+                  try:
+                      with path.open(encoding="utf-8", newline="") as handle:
+                          rows = [row for row in csv.reader(handle) if row]
+                  except (OSError, csv.Error):
+                      rows = []
+                  if not rows:
+                      print("_Empty or unreadable CSV._")
+                      print()
+                      continue
+                  header = rows[0]
+                  print("| " + " | ".join(header) + " |")
+                  print("|" + "|".join("---" for _ in header) + "|")
+                  for row in rows[1:201]:
+                      row = row + [""] * (len(header) - len(row))
+                      cells = [
+                          cell.replace("\\", "\\\\").replace("|", "\\|")
+                          for cell in row[: len(header)]
+                      ]
+                      print("| " + " | ".join(cells) + " |")
+                  if len(rows) - 1 > 200:
+                      print()
+                      print(f"_Showing 200 of {len(rows) - 1} rows; see the artifact._")
+                  print()
+          PY
+
+      - name: Upload verification reports
+        if: ${{ always() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: c-verify-${{ matrix.name }}-${{ github.run_number }}
+          path: ${{ inputs.results_path }}
+          if-no-files-found: ignore
+          retention-days: 14
