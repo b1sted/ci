@@ -24,86 +24,489 @@ on:
         default: "clang-format-18 clang-tidy cppcheck"
         type: string
 
+      # Build/test commands. They run in a shell with CC set, so a Makefile
+      # that honours CC (the documented contract) works unchanged. Commands
+      # that start with "make" also receive CC=... on the command line, which
+      # preserves the historical behaviour for Makefiles that assign CC
+      # unconditionally.
+      build_cmd:
+        required: false
+        default: "make"
+        type: string
+      test_cmd:
+        required: false
+        default: "make test"
+        type: string
+      leaks_cmd:
+        required: false
+        default: "make leaks"
+        type: string
+      lint_cmd:
+        required: false
+        default: "make lint"
+        type: string
+
+      # Optional development build.
+      enable_dev:
+        required: false
+        default: false
+        type: boolean
+      dev_cmd:
+        required: false
+        default: "make dev"
+        type: string
+
+      # Optional jobs.
+      enable_leaks:
+        required: false
+        default: true
+        type: boolean
+      enable_macos_leaks:
+        required: false
+        default: false
+        type: boolean
+      enable_lint:
+        required: false
+        default: true
+        type: boolean
+
+      # Compiler selection for the native Linux matrix. macOS always uses the
+      # system Clang and is enabled by enable_macos_arm64 / enable_macos_intel
+      # together with enable_clang.
+      enable_gcc:
+        required: false
+        default: true
+        type: boolean
+      enable_clang:
+        required: false
+        default: true
+        type: boolean
+
+      # Extra apt packages installed in every Linux job.
+      linux_apt_packages:
+        required: false
+        default: ""
+        type: string
+
+      # Native test matrix. Every target is opt-in except Linux amd64 and
+      # Apple Silicon macOS, which keeps the historical defaults.
+      enable_linux_amd64:
+        required: false
+        default: true
+        type: boolean
+      linux_amd64_runner:
+        required: false
+        default: "ubuntu-24.04"
+        type: string
+      enable_linux_arm64:
+        required: false
+        default: false
+        type: boolean
+      linux_arm64_runner:
+        required: false
+        default: "ubuntu-24.04-arm"
+        type: string
+      enable_linux_riscv64:
+        required: false
+        default: false
+        type: boolean
+      linux_riscv64_runner:
+        required: false
+        default: "ubuntu-24.04-riscv"
+        type: string
+      enable_macos_arm64:
+        required: false
+        default: true
+        type: boolean
+      macos_arm64_runner:
+        required: false
+        default: "macos-15"
+        type: string
+      enable_macos_intel:
+        required: false
+        default: false
+        type: boolean
+      macos_intel_runner:
+        required: false
+        default: "macos-15-intel"
+        type: string
+
+      # Project-specific verification hook, run after the unit tests. Leave
+      # empty to skip it. The paths are uploaded when verify_artifacts_path is
+      # set, even when the hook fails.
+      linux_verify_cmd:
+        required: false
+        default: ""
+        type: string
+      macos_verify_cmd:
+        required: false
+        default: ""
+        type: string
+      verify_artifacts_path:
+        required: false
+        default: ""
+        type: string
+
+      # QEMU cross-tests. The individual architectures are opt-in so a project
+      # can skip a fragile toolchain without disabling the whole job.
+      cross_aarch64:
+        required: false
+        default: true
+        type: boolean
+      cross_armv7:
+        required: false
+        default: true
+        type: boolean
+      cross_riscv64:
+        required: false
+        default: true
+        type: boolean
+      cross_build_cmd:
+        required: false
+        default: ""
+        type: string
+
 permissions:
   contents: read
 
 jobs:
-  unit-tests:
-    name: Unit tests (${{ matrix.os }}, ${{ matrix.cc }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-24.04
-            cc: gcc
-          - os: ubuntu-24.04
-            cc: clang
-          - os: macos-15
-            cc: clang
+  prepare:
+    name: Prepare matrices
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+      has_targets: ${{ steps.matrix.outputs.has_targets }}
+      cross_matrix: ${{ steps.matrix.outputs.cross_matrix }}
+      has_cross: ${{ steps.matrix.outputs.has_cross }}
 
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build native and cross matrices
+        id: matrix
+        env:
+          ENABLE_GCC: ${{ inputs.enable_gcc }}
+          ENABLE_CLANG: ${{ inputs.enable_clang }}
+          ENABLE_LINUX_AMD64: ${{ inputs.enable_linux_amd64 }}
+          LINUX_AMD64_RUNNER: ${{ inputs.linux_amd64_runner }}
+          ENABLE_LINUX_ARM64: ${{ inputs.enable_linux_arm64 }}
+          LINUX_ARM64_RUNNER: ${{ inputs.linux_arm64_runner }}
+          ENABLE_LINUX_RISCV64: ${{ inputs.enable_linux_riscv64 }}
+          LINUX_RISCV64_RUNNER: ${{ inputs.linux_riscv64_runner }}
+          ENABLE_MACOS_ARM64: ${{ inputs.enable_macos_arm64 }}
+          MACOS_ARM64_RUNNER: ${{ inputs.macos_arm64_runner }}
+          ENABLE_MACOS_INTEL: ${{ inputs.enable_macos_intel }}
+          MACOS_INTEL_RUNNER: ${{ inputs.macos_intel_runner }}
+          ENABLE_CROSS_TESTS: ${{ inputs.enable_cross_tests }}
+          CROSS_AARCH64: ${{ inputs.cross_aarch64 }}
+          CROSS_ARMV7: ${{ inputs.cross_armv7 }}
+          CROSS_RISCV64: ${{ inputs.cross_riscv64 }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          import os
 
-      - name: Build
-        run: make CC=${{ matrix.cc }}
 
-      - name: Run tests
-        run: make CC=${{ matrix.cc }} test
+          def enabled(name: str) -> bool:
+              return os.environ.get(name) == "true"
 
-  cross-tests:
-    name: Cross test (${{ matrix.arch }})
-    if: ${{ inputs.enable_cross_tests }}
-    runs-on: ubuntu-24.04
+
+          targets = []
+
+          linux_targets = (
+              ("linux-amd64", "ENABLE_LINUX_AMD64", "LINUX_AMD64_RUNNER", "amd64"),
+              ("linux-arm64", "ENABLE_LINUX_ARM64", "LINUX_ARM64_RUNNER", "arm64"),
+              ("linux-riscv64", "ENABLE_LINUX_RISCV64", "LINUX_RISCV64_RUNNER", "riscv64"),
+          )
+          compilers = []
+          if enabled("ENABLE_GCC"):
+              compilers.append("gcc")
+          if enabled("ENABLE_CLANG"):
+              compilers.append("clang")
+
+          for label, toggle, runner_env, arch in linux_targets:
+              if not enabled(toggle):
+                  continue
+              for cc in compilers:
+                  targets.append(
+                      {
+                          "name": f"{label}-{cc}",
+                          "os": os.environ[runner_env],
+                          "cc": cc,
+                          "family": "linux",
+                          "arch": arch,
+                          "primary": cc == compilers[0],
+                      }
+                  )
+
+          # macOS only has Clang; gate it on enable_clang so a GCC-only caller
+          # can skip the macOS legs entirely.
+          if enabled("ENABLE_CLANG"):
+              if enabled("ENABLE_MACOS_ARM64"):
+                  targets.append(
+                      {
+                          "name": "macos-arm64-clang",
+                          "os": os.environ["MACOS_ARM64_RUNNER"],
+                          "cc": "clang",
+                          "family": "macos",
+                          "arch": "arm64",
+                          "primary": True,
+                      }
+                  )
+              if enabled("ENABLE_MACOS_INTEL"):
+                  targets.append(
+                      {
+                          "name": "macos-intel-clang",
+                          "os": os.environ["MACOS_INTEL_RUNNER"],
+                          "cc": "clang",
+                          "family": "macos",
+                          "arch": "x86_64",
+                          "primary": True,
+                      }
+                  )
+
+          cross_targets = []
+          if enabled("ENABLE_CROSS_TESTS"):
+              cross_targets = [
+                  {
+                      "arch": "aarch64",
+                      "cross": "aarch64-linux-gnu",
+                      "qemu": "qemu-aarch64",
+                      "pkg": "gcc-aarch64-linux-gnu libc6-dev-arm64-cross",
+                      "toggle": "CROSS_AARCH64",
+                  },
+                  {
+                      "arch": "armv7",
+                      "cross": "arm-linux-gnueabihf",
+                      "qemu": "qemu-arm",
+                      "pkg": "gcc-arm-linux-gnueabihf libc6-dev-armhf-cross",
+                      "toggle": "CROSS_ARMV7",
+                  },
+                  {
+                      "arch": "riscv64",
+                      "cross": "riscv64-linux-gnu",
+                      "qemu": "qemu-riscv64",
+                      "pkg": "gcc-riscv64-linux-gnu libc6-dev-riscv64-cross",
+                      "toggle": "CROSS_RISCV64",
+                  },
+              ]
+              cross_targets = [
+                  {key: value for key, value in item.items() if key != "toggle"}
+                  for item in cross_targets
+                  if enabled(item["toggle"])
+              ]
+
+          print("matrix=" + json.dumps({"include": targets}, separators=(",", ":")))
+          print("has_targets=" + ("true" if targets else "false"))
+          print(
+              "cross_matrix="
+              + json.dumps({"include": cross_targets}, separators=(",", ":"))
+          )
+          print("has_cross=" + ("true" if cross_targets else "false"))
+          PY
+
+  unit-tests:
+    name: Unit tests (${{ matrix.name }})
+    needs: prepare
+    if: ${{ needs.prepare.outputs.has_targets == 'true' }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - arch: aarch64
-            cross: aarch64-linux-gnu
-            qemu: qemu-aarch64
-            pkg: gcc-aarch64-linux-gnu libc6-dev-arm64-cross
-          - arch: armv7
-            cross: arm-linux-gnueabihf
-            qemu: qemu-arm
-            pkg: gcc-arm-linux-gnueabihf libc6-dev-armhf-cross
-          - arch: riscv64
-            cross: riscv64-linux-gnu
-            qemu: qemu-riscv64
-            pkg: gcc-riscv64-linux-gnu libc6-dev-riscv64-cross
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install cross toolchain and QEMU
+      - name: Install Linux packages
+        if: ${{ matrix.family == 'linux' && inputs.linux_apt_packages != '' }}
+        env:
+          APT_PACKAGES: ${{ inputs.linux_apt_packages }}
         run: |
+          set -euo pipefail
+          # shellcheck disable=SC2086  # space-separated package list
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            ${{ matrix.pkg }} qemu-user
+          # shellcheck disable=SC2086
+          sudo apt-get install -y --no-install-recommends $APT_PACKAGES
 
       - name: Build
-        run: make CC=${{ matrix.cross }}-gcc
+        env:
+          CC: ${{ matrix.cc }}
+          BUILD_CMD: ${{ inputs.build_cmd }}
+        run: |
+          set -euo pipefail
+          if [[ "$BUILD_CMD" == make* && "$BUILD_CMD" != *"CC="* ]]; then
+            eval "$BUILD_CMD CC=\"$CC\""
+          else
+            eval "$BUILD_CMD"
+          fi
+
+      - name: Run tests
+        env:
+          CC: ${{ matrix.cc }}
+          TEST_CMD: ${{ inputs.test_cmd }}
+        run: |
+          set -euo pipefail
+          if [[ "$TEST_CMD" == make* && "$TEST_CMD" != *"CC="* ]]; then
+            eval "$TEST_CMD CC=\"$CC\""
+          else
+            eval "$TEST_CMD"
+          fi
+
+      - name: Build development binary
+        if: ${{ inputs.enable_dev }}
+        env:
+          CC: ${{ matrix.cc }}
+          DEV_CMD: ${{ inputs.dev_cmd }}
+        run: |
+          set -euo pipefail
+          if [[ "$DEV_CMD" == make* && "$DEV_CMD" != *"CC="* ]]; then
+            eval "$DEV_CMD CC=\"$CC\""
+          else
+            eval "$DEV_CMD"
+          fi
+
+      - name: Project verification (Linux)
+        if: ${{ matrix.family == 'linux' && matrix.primary && inputs.linux_verify_cmd != '' }}
+        env:
+          CC: ${{ matrix.cc }}
+          VERIFY_CMD: ${{ inputs.linux_verify_cmd }}
+        run: |
+          set -euo pipefail
+          eval "$VERIFY_CMD"
+
+      - name: Project verification (macOS)
+        if: ${{ matrix.family == 'macos' && matrix.primary && inputs.macos_verify_cmd != '' }}
+        env:
+          CC: ${{ matrix.cc }}
+          VERIFY_CMD: ${{ inputs.macos_verify_cmd }}
+        run: |
+          set -euo pipefail
+          eval "$VERIFY_CMD"
+
+      - name: Upload verification artifacts
+        if: ${{ always() && matrix.primary && inputs.verify_artifacts_path != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-verify-${{ matrix.name }}
+          path: ${{ inputs.verify_artifacts_path }}
+          if-no-files-found: ignore
+          retention-days: 14
+
+  cross-tests:
+    name: Cross test (${{ matrix.arch }})
+    needs: prepare
+    if: ${{ needs.prepare.outputs.has_cross == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.cross_matrix) }}
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install cross toolchain, QEMU and project packages
+        env:
+          CROSS_PACKAGES: ${{ matrix.pkg }}
+          APT_PACKAGES: ${{ inputs.linux_apt_packages }}
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC2086  # space-separated package lists
+          sudo apt-get update
+          # shellcheck disable=SC2086
+          sudo apt-get install -y --no-install-recommends \
+            $CROSS_PACKAGES qemu-user $APT_PACKAGES
+
+      - name: Build
+        env:
+          CC: ${{ matrix.cross }}-gcc
+          CROSS: ${{ matrix.cross }}
+          CROSS_BUILD_CMD: ${{ inputs.cross_build_cmd }}
+        run: |
+          set -euo pipefail
+          if [ -n "$CROSS_BUILD_CMD" ]; then
+            if [[ "$CROSS_BUILD_CMD" == make* && "$CROSS_BUILD_CMD" != *"CC="* ]]; then
+              eval "$CROSS_BUILD_CMD CC=\"$CC\""
+            else
+              eval "$CROSS_BUILD_CMD"
+            fi
+          else
+            make CC="${CROSS}-gcc"
+          fi
 
       - name: Run cross check under QEMU
+        env:
+          BIN_PATH: ${{ inputs.bin_path }}
+          CROSS: ${{ matrix.cross }}
+          QEMU: ${{ matrix.qemu }}
+          CROSS_TEST_ARGS: ${{ inputs.cross_test_args }}
         run: |
-          QEMU_LD_PREFIX=/usr/${{ matrix.cross }} \
-            ${{ matrix.qemu }} "./${{ inputs.bin_path }}" ${{ inputs.cross_test_args }}
+          set -euo pipefail
+          if [ -z "$BIN_PATH" ]; then
+            echo "::error::bin_path must be set when enable_cross_tests is true"
+            exit 1
+          fi
+          # shellcheck disable=SC2086  # arguments are intentionally split
+          QEMU_LD_PREFIX="/usr/${CROSS}" \
+            "$QEMU" "./${BIN_PATH}" $CROSS_TEST_ARGS
 
   leaks:
     name: Memory leaks
+    if: ${{ inputs.enable_leaks }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Run ASan and UBSan
-        run: make leaks
+      - name: Install Linux packages
+        if: ${{ inputs.linux_apt_packages != '' }}
+        env:
+          APT_PACKAGES: ${{ inputs.linux_apt_packages }}
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC2086  # space-separated package list
+          sudo apt-get update
+          # shellcheck disable=SC2086
+          sudo apt-get install -y --no-install-recommends $APT_PACKAGES
+
+      - name: Run sanitizers
+        env:
+          CC: ${{ inputs.enable_gcc && 'gcc' || 'clang' }}
+          LEAKS_CMD: ${{ inputs.leaks_cmd }}
+        run: |
+          set -euo pipefail
+          if [[ "$LEAKS_CMD" == make* && "$LEAKS_CMD" != *"CC="* ]]; then
+            eval "$LEAKS_CMD CC=\"$CC\""
+          else
+            eval "$LEAKS_CMD"
+          fi
+
+  leaks-macos:
+    name: Memory leaks (macOS)
+    if: ${{ inputs.enable_macos_leaks }}
+    runs-on: ${{ inputs.macos_arm64_runner }}
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Run sanitizers
+        env:
+          CC: clang
+          LEAKS_CMD: ${{ inputs.leaks_cmd }}
+        run: |
+          set -euo pipefail
+          if [[ "$LEAKS_CMD" == make* && "$LEAKS_CMD" != *"CC="* ]]; then
+            eval "$LEAKS_CMD CC=\"$CC\""
+          else
+            eval "$LEAKS_CMD"
+          fi
 
   lint:
     name: Static analysis
+    if: ${{ inputs.enable_lint }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
 
@@ -111,9 +514,27 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install linters
+        env:
+          LINT_PACKAGES: ${{ inputs.lint_packages }}
+          APT_PACKAGES: ${{ inputs.linux_apt_packages }}
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ${{ inputs.lint_packages }}
+          set -euo pipefail
+          packages="$LINT_PACKAGES $APT_PACKAGES"
+          if [ -n "${packages// /}" ]; then
+            # shellcheck disable=SC2086  # space-separated package list
+            sudo apt-get update
+            # shellcheck disable=SC2086
+            sudo apt-get install -y --no-install-recommends $packages
+          fi
 
       - name: Run linters
-        run: make lint CLANG_FORMAT="${{ inputs.clang_format_bin }}"
+        env:
+          CLANG_FORMAT: ${{ inputs.clang_format_bin }}
+          LINT_CMD: ${{ inputs.lint_cmd }}
+        run: |
+          set -euo pipefail
+          if [[ "$LINT_CMD" == make* && "$LINT_CMD" != *"CLANG_FORMAT="* ]]; then
+            eval "$LINT_CMD CLANG_FORMAT=\"$CLANG_FORMAT\""
+          else
+            eval "$LINT_CMD"
+          fi
