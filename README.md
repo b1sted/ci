@@ -18,7 +18,7 @@
     <a href="#workflows">Workflows</a> •
     <a href="#actions">Actions</a> •
     <a href="#repository-contract">Repository contract</a> •
-    <a href="#packagesbastdev-contract">packages.basted.dev</a> •
+    <a href="#packagesbasteddev-contract">packages.basted.dev</a> •
     <a href="#security-and-verification">Security</a> •
     <a href="#license">License</a>
 </p>
