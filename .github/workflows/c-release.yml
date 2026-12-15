@@ -41,6 +41,10 @@ on:
         required: false
         default: "dynamic"
         type: string
+      man_page:
+        required: false
+        default: ""
+        type: string
       gpg_fingerprint:
         required: false
         default: ""
@@ -564,6 +568,7 @@ jobs:
           homepage: ${{ inputs.homepage }}
           description: ${{ inputs.description }}
           maintainer: ${{ inputs.maintainer }}
+          man_page: ${{ inputs.man_page }}
 
       - name: Upload artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -737,6 +742,7 @@ jobs:
       - name: Build release archives
         env:
           PKG_NAME: ${{ inputs.pkg_name }}
+          MAN_PAGE: ${{ inputs.man_page }}
           ENABLE_LINUX_AMD64: ${{ inputs.enable_linux_amd64 }}
           ENABLE_LINUX_ARM64: ${{ inputs.enable_linux_arm64 }}
           ENABLE_LINUX_ARMV7: ${{ inputs.enable_linux_armv7 }}
@@ -750,11 +756,30 @@ jobs:
           set -euo pipefail
           mkdir -p release_dist staging
 
+          man_base=""
+          man_section=""
+          if [ -n "$MAN_PAGE" ]; then
+            if [ ! -f "$MAN_PAGE" ]; then
+              echo "::error::man_page is set but the file does not exist: ${MAN_PAGE}"
+              exit 1
+            fi
+            man_base="$(basename "$MAN_PAGE")"
+            man_section="${man_base##*.}"
+            case "$man_section" in
+              [1-9] | [1-9][a-z]*) ;;
+              *)
+                echo "::error::cannot determine the man section from ${MAN_PAGE} (expected name.<section>)"
+                exit 1
+                ;;
+            esac
+          fi
+
           packed=0
           pack() {
             local src="$1"
             local name="$2"
             local dir="staging/$name"
+            local entries=("$PKG_NAME")
             if [ ! -f "$src" ]; then
               echo "::notice::Skipping ${name} archive; ${src} is missing"
               return 0
@@ -763,7 +788,13 @@ jobs:
             mkdir -p "$dir"
             cp "$src" "$dir/$PKG_NAME"
             chmod 0755 "$dir/$PKG_NAME"
-            tar -C "$dir" -czf "release_dist/${PKG_NAME}-${name}.tar.gz" "$PKG_NAME"
+            if [ -n "$MAN_PAGE" ]; then
+              mkdir -p "$dir/share/man/man${man_section}"
+              cp "$MAN_PAGE" "$dir/share/man/man${man_section}/${man_base}"
+              chmod 0644 "$dir/share/man/man${man_section}/${man_base}"
+              entries+=(share)
+            fi
+            tar -C "$dir" -czf "release_dist/${PKG_NAME}-${name}.tar.gz" "${entries[@]}"
             packed=$((packed + 1))
           }
 
@@ -820,6 +851,7 @@ jobs:
           PKG_NAME: ${{ inputs.pkg_name }}
           NFPM_CONFIG: ${{ inputs.nfpm_config }}
           NFPM_BINARY: ${{ inputs.nfpm_binary }}
+          MAN_PAGE: ${{ inputs.man_page }}
           MAINTAINER: ${{ inputs.maintainer }}
           DESCRIPTION: ${{ inputs.description }}
           HOMEPAGE: ${{ inputs.homepage }}
@@ -832,31 +864,64 @@ jobs:
           set -euo pipefail
           VERSION="${GITHUB_REF_NAME#v}"
 
+          man_base=""
+          man_section=""
+          man_dest=""
+          if [ -n "$MAN_PAGE" ]; then
+            if [ ! -f "$MAN_PAGE" ]; then
+              echo "::error::man_page is set but the file does not exist: ${MAN_PAGE}"
+              exit 1
+            fi
+            man_base="$(basename "$MAN_PAGE")"
+            man_section="${man_base##*.}"
+            case "$man_section" in
+              [1-9] | [1-9][a-z]*) ;;
+              *)
+                echo "::error::cannot determine the man section from ${MAN_PAGE} (expected name.<section>)"
+                exit 1
+                ;;
+            esac
+            man_dest="/usr/share/man/man${man_section}/${man_base}"
+          fi
+
           if [ -n "$NFPM_CONFIG" ] && [ -f "$NFPM_CONFIG" ]; then
             CFG_PATH="$NFPM_CONFIG"
           else
             CFG_PATH="${RUNNER_TEMP}/nfpm.yaml"
-            printf '%s\n' \
-              "name: \"${PKG_NAME}\"" \
-              "arch: \"\${NFPM_ARCH}\"" \
-              'platform: "linux"' \
-              "version: \"\${VERSION}\"" \
-              'version_schema: "semver"' \
-              'section: "utils"' \
-              'priority: "optional"' \
-              "maintainer: \"${MAINTAINER}\"" \
-              'description: |-' \
-              "  ${DESCRIPTION}" \
-              "homepage: \"${HOMEPAGE}\"" \
-              "license: \"${LICENSE}\"" \
-              'contents:' \
-              "  - src: \"./nfpm_staging/${PKG_NAME}\"" \
-              "    dst: \"/usr/bin/${PKG_NAME}\"" \
-              '    file_info:' \
-              '      mode: 0755' > "$CFG_PATH"
+            {
+              printf '%s\n' \
+                "name: \"${PKG_NAME}\"" \
+                "arch: \"\${NFPM_ARCH}\"" \
+                'platform: "linux"' \
+                "version: \"\${VERSION}\"" \
+                'version_schema: "semver"' \
+                'section: "utils"' \
+                'priority: "optional"' \
+                "maintainer: \"${MAINTAINER}\"" \
+                'description: |-' \
+                "  ${DESCRIPTION}" \
+                "homepage: \"${HOMEPAGE}\"" \
+                "license: \"${LICENSE}\"" \
+                'contents:' \
+                "  - src: \"./nfpm_staging/${PKG_NAME}\"" \
+                "    dst: \"/usr/bin/${PKG_NAME}\"" \
+                '    file_info:' \
+                '      mode: 0755'
+              if [ -n "$MAN_PAGE" ]; then
+                printf '%s\n' \
+                  "  - src: \"./nfpm_staging/man/${man_base}\"" \
+                  "    dst: \"${man_dest}\"" \
+                  '    file_info:' \
+                  '      mode: 0644'
+              fi
+            } > "$CFG_PATH"
           fi
 
-          mkdir -p nfpm_staging release_dist
+          mkdir -p nfpm_staging/man release_dist
+          if [ -n "$MAN_PAGE" ]; then
+            cp "$MAN_PAGE" "nfpm_staging/man/${man_base}"
+            chmod 0644 "nfpm_staging/man/${man_base}"
+          fi
           # Keep this mapping in sync with packages.basted.dev. nfpm turns the
           # internal arch names into the deb/rpm/Arch suffixes the site expects:
           # amd64/arm64/armhf/riscv64, x86_64/aarch64/armv7hl/riscv64, and
@@ -910,10 +975,20 @@ jobs:
         env:
           PKG_NAME: ${{ inputs.pkg_name }}
           VERSION_FLAG: ${{ inputs.version_flag }}
+          MAN_PAGE: ${{ inputs.man_page }}
           ENABLE_LINUX_AMD64: ${{ inputs.enable_linux_amd64 }}
         run: |
           set -euo pipefail
           shopt -s nullglob
+
+          man_base=""
+          man_section=""
+          man_rel=""
+          if [ -n "$MAN_PAGE" ]; then
+            man_base="$(basename "$MAN_PAGE")"
+            man_section="${man_base##*.}"
+            man_rel="usr/share/man/man${man_section}/${man_base}"
+          fi
 
           # shellcheck disable=SC2206  # intentional glob expansion
           debs=(release_dist/${PKG_NAME}_*.deb)
@@ -922,6 +997,12 @@ jobs:
               echo "Checking $deb"
               test "$(dpkg-deb -f "$deb" Package)" = "$PKG_NAME"
               dpkg-deb -c "$deb" | grep -E "^-rwxr-xr-x .* \./usr/bin/${PKG_NAME}$" >/dev/null
+              if [ -n "$man_rel" ]; then
+                dpkg-deb -c "$deb" | grep -E "^-rw-r--r-- .* \./${man_rel}$" >/dev/null || {
+                  echo "::error::${deb} is missing ${man_rel}"
+                  exit 1
+                }
+              fi
             done
           else
             echo "::notice::No .deb packages were built"
@@ -933,6 +1014,12 @@ jobs:
             for pkg in "${arch_pkgs[@]}"; do
               echo "Checking $pkg"
               tar --zstd -tf "$pkg" | grep -E "^(\./)?usr/bin/${PKG_NAME}$" >/dev/null
+              if [ -n "$man_rel" ]; then
+                tar --zstd -tf "$pkg" | grep -E "^(\./)?${man_rel}$" >/dev/null || {
+                  echo "::error::${pkg} is missing ${man_rel}"
+                  exit 1
+                }
+              fi
             done
           else
             echo "::notice::No Arch packages were built"
@@ -951,12 +1038,15 @@ jobs:
           fi
 
           docker run --rm \
-            -e PKG_NAME -e VERSION_FLAG \
+            -e PKG_NAME -e VERSION_FLAG -e MAN_REL="${man_rel}" \
             -v "$PWD/release_dist:/dist:ro" \
             ubuntu:22.04 \
             sh -eu -c '
               dpkg -i /dist/"${PKG_NAME}"_*_amd64.deb
               "${PKG_NAME}" "${VERSION_FLAG}"
+              if [ -n "${MAN_REL}" ]; then
+                test -f "/${MAN_REL}"
+              fi
             '
 
       - name: Add Termux packages

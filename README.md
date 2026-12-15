@@ -32,7 +32,7 @@ Opinionated, reusable CI/CD pipelines for C projects built around a strict GNU `
 - **Heavy verification (`c-verify.yml`)**: a separate reusable workflow for `full` diagnostics and profiling on Linux and macOS. It writes the useful reports to the job summary and always uploads the report directory.
 - **Customisable releases (`c-release.yml`)**: every release target is an independent boolean flag. The default preserves the historical full release (Linux amd64/arm64/armv7/riscv64, Luckfox, Termux, macOS Intel/Apple Silicon, Linux packages, attestations), while a project can disable any fragile or optional target with one input.
 - **Containerized glibc Baseline**: builds Linux release binaries inside an `ubuntu:22.04` container (`glibc 2.35`) on `ubuntu-24.04` runners for broad distribution compatibility. The image is configurable.
-- **Automated Packaging & Verification**: generates `.tar.gz` archives, Termux `.deb` packages, and Linux `.deb`, `.rpm`, and `.pkg.tar.zst` packages via `nfpm`, verifying package metadata and running container smoke tests before publishing. Disabled architectures are skipped without failing the release.
+- **Automated Packaging & Verification**: generates `.tar.gz` archives, Termux `.deb` packages, and Linux `.deb`, `.rpm`, and `.pkg.tar.zst` packages via `nfpm`, verifying package metadata and running container smoke tests before publishing. An optional man page can be embedded in the archives and packages. Disabled architectures are skipped without failing the release.
 - **Decoupled Infrastructure**: GPG signing, Homebrew tap updates, and package repository rebuild dispatches are configured strictly via caller inputs and optional secrets—no personal keys or repository names are hardcoded in the workflows.
 - **Backward compatible**: existing callers that only pass the old inputs keep the old behaviour. New inputs have defaults that match the previous workflows.
 
@@ -237,6 +237,7 @@ jobs:
 | `homebrew_template` | No | `"packaging/homebrew.rb.in"` | Path to the Homebrew formula template in the calling repository. |
 | `nfpm_config` | No | `"nfpm.yaml"` | Path to custom `nfpm` config; auto-generated if the file does not exist. |
 | `nfpm_binary` | No | `"dynamic"` | Preferred binary variant packaged by `nfpm` (`dynamic` or `static`). Falls back to the other variant when the preferred one is disabled or missing. |
+| `man_page` | No | `""` | Optional path to a man page in the repository (for example `docs/app.1`). When set, it is added to release archives under `share/man/man<section>/`, auto-generated `nfpm` packages under `/usr/share/man/man<section>/`, and Termux `.deb` packages. The section is derived from the filename suffix. |
 | `gpg_fingerprint` | No | `""` | Optional GPG key or subkey fingerprint (uses imported key default when empty). |
 | `packages_dispatch_repo` | No | `""` | Target `owner/repo` for `repository_dispatch`. Skips `signal-packages` when empty. |
 | `packages_dispatch_event` | No | `"new-release"` | Event type sent to `packages_dispatch_repo`. |
@@ -289,6 +290,7 @@ The native test matrix is configured separately from the release targets, becaus
 - `signal-packages` runs only when `needs.release.result == 'success'`, the tag is not a pre-release, and `packages_dispatch_repo` is set.
 - `update-homebrew` runs only when `needs.release.result == 'success'`, the tag is not a pre-release, and `homebrew_tap` is set.
 - If an architecture is disabled, its artifact is not required. Archive packing, `nfpm` packaging, the amd64 Docker smoke test, and Termux package collection all check for files before using them.
+- When `man_page` is set, release archives contain the man page at `share/man/man<section>/<name>` next to the binary, and Linux/Termux packages are verified to contain it before publishing.
 - Archive names are unchanged: `linux-amd64`, `linux-arm64`, `linux-armv7`, `linux-riscv64`, `linux-luckfox`, `macos-arm64`, `macos-intel-legacy`, `macos-intel-modern`, and `android-termux-*`.
 
 #### Secrets
@@ -312,7 +314,7 @@ Reusable composite actions live under `actions/` and can also be referenced inde
 | `actions/setup-linux-toolchain` | Ensures `make`, the selected compiler, libc headers, and extra `apt` packages are present; only installs what is missing. |
 | `actions/setup-luckfox-sdk` | Sparsely fetches and caches the Luckfox Pico uClibc ARM cross-compiler toolchain. |
 | `actions/setup-macos-sdk` | Downloads and caches `MacOSX10.11.sdk` for legacy macOS Intel builds (`x86_64-apple-macos10.7`). |
-| `actions/termux-package` | Builds, smoke-tests, packages, and installs-verifies a Termux `.deb` inside `termux/termux-docker`. |
+| `actions/termux-package` | Builds, smoke-tests, packages, and installs-verifies a Termux `.deb` inside `termux/termux-docker`; accepts an optional `man_page`. |
 
 ## Repository contract
 
@@ -339,6 +341,7 @@ Custom projects can replace any of these commands with `build_cmd`, `test_cmd`, 
   - Match the Ruby class name to `pkg_name` in PascalCase (for example `my-tool` → `class MyTool < Formula`).
   - Keep `bin.install` aligned with `bin_path` (such as `build/bin/app` or `bin/app`).
 - **nfpm** (optional): if `nfpm.yaml` is absent, `c-release.yml` generates one automatically. If you supply a custom `nfpm.yaml`, point `contents[].src` to `./nfpm_staging/<pkg_name>`.
+- **Manual pages** (opt-in): set `man_page` to a repo-relative path such as `docs/app.1`. `c-release.yml` then packs it into every release archive at `share/man/man<section>/<basename>`, adds it to auto-generated `nfpm` configs as `/usr/share/man/man<section>/<basename>`, and passes it to Termux packaging. If you supply a custom `nfpm.yaml`, include the man page entry there yourself; verification fails if a built `.deb` or Arch package is missing it. Homebrew formulas built from source should install the page in their template with `man1.install` (or the matching section helper). The section is the filename suffix after the last `.`, for example `.1` or `.8`.
 
 ### GitHub Environments
 
