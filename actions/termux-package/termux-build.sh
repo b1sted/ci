@@ -33,6 +33,24 @@ version_flag=${VERSION_FLAG:--V}
 artifact_dir=${ARTIFACT_DIR:-artifact}
 deb_version=$(printf '%s' "$version" | sed 's/-/~/g')
 
+man_base=""
+man_section=""
+if [ -n "${MAN_PAGE:-}" ]; then
+    if [ ! -f "$MAN_PAGE" ]; then
+        echo "termux-build: man_page is set but the file does not exist: $MAN_PAGE" >&2
+        exit 1
+    fi
+    man_base=$(basename "$MAN_PAGE")
+    man_section=${man_base##*.}
+    case "$man_section" in
+    [1-9] | [1-9][a-z]*) ;;
+    *)
+        echo "termux-build: cannot determine the man section from $MAN_PAGE (expected name.<section>)" >&2
+        exit 1
+        ;;
+    esac
+fi
+
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y --no-install-recommends clang make
@@ -48,6 +66,13 @@ rm -rf "$pkgroot"
 mkdir -p "$pkgroot/DEBIAN" "$pkgroot/data/data/com.termux/files/usr/bin"
 cp "$BIN_PATH" "$pkgroot/data/data/com.termux/files/usr/bin/$PKG_NAME"
 chmod 0755 "$pkgroot/data/data/com.termux/files/usr/bin/$PKG_NAME"
+
+if [ -n "${MAN_PAGE:-}" ]; then
+    man_dir="$pkgroot/data/data/com.termux/files/usr/share/man/man${man_section}"
+    mkdir -p "$man_dir"
+    cp "$MAN_PAGE" "$man_dir/$man_base"
+    chmod 0644 "$man_dir/$man_base"
+fi
 
 printf '%s\n' \
     "Package: $PKG_NAME" \
@@ -67,8 +92,21 @@ if [ "$(dpkg-deb -f "$pkg" Package)" != "$PKG_NAME" ]; then
     exit 1
 fi
 
+if [ -n "${MAN_PAGE:-}" ]; then
+    man_rel="data/data/com.termux/files/usr/share/man/man${man_section}/${man_base}"
+    if ! dpkg-deb -c "$pkg" | grep -F "./${man_rel}" >/dev/null; then
+        echo "termux-build: $pkg is missing $man_rel" >&2
+        exit 1
+    fi
+fi
+
 dpkg -i "$pkg"
 "$PKG_NAME" "$version_flag"
+
+if [ -n "${MAN_PAGE:-}" ]; then
+    man_rel="data/data/com.termux/files/usr/share/man/man${man_section}/${man_base}"
+    test -f "/${man_rel}"
+fi
 
 mkdir -p "$artifact_dir"
 cp "$pkg" "$artifact_dir/"

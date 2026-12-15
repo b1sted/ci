@@ -30,6 +30,10 @@ inputs:
   maintainer:
     required: true
     type: string
+  man_page:
+    required: false
+    default: ""
+    type: string
 
 runs:
   using: composite
@@ -49,6 +53,7 @@ runs:
         HOMEPAGE: ${{ inputs.homepage }}
         DESCRIPTION: ${{ inputs.description }}
         MAINTAINER: ${{ inputs.maintainer }}
+        MAN_PAGE: ${{ inputs.man_page }}
       run: |
         set -euo pipefail
         find . -path ./.git -prune -o -exec chmod a+rwX {} +
@@ -60,6 +65,7 @@ runs:
           printf 'HOMEPAGE=%q\n' "$HOMEPAGE"
           printf 'DESCRIPTION=%q\n' "$DESCRIPTION"
           printf 'MAINTAINER=%q\n' "$MAINTAINER"
+          printf 'MAN_PAGE=%q\n' "$MAN_PAGE"
         } > "$RUNNER_TEMP/termux.env"
 
         docker run --rm \
